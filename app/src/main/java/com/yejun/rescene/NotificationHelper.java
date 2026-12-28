@@ -14,10 +14,13 @@ public final class NotificationHelper {
 
     public static final String CHANNEL_SCHEDULE = "rescene_schedule";
     public static final String CHANNEL_UPDATES = "rescene_updates";
+    /** v1.0.1: silent media-style notification shown while site audio plays in the background. */
+    public static final String CHANNEL_PLAYBACK = "rescene_playback";
 
     public static final int ID_SCHEDULE = 1001;
     public static final int ID_TEST = 1009;
     public static final int ID_UPDATES = 2001;
+    public static final int ID_PLAYBACK = 3001;
 
     private static final int ACCENT_COLOR = 0xFF3D6CB9;
 
@@ -57,8 +60,17 @@ public final class NotificationHelper {
             updates.setDescription("리센느 아카이브에 새 일정이나 새 공지가 올라오면 알려드려요.");
             updates.setShowBadge(true);
 
+            NotificationChannel playback = new NotificationChannel(
+                    CHANNEL_PLAYBACK, "백그라운드 재생", NotificationManager.IMPORTANCE_LOW);
+            playback.setDescription("노래를 재생하는 동안 상단바에 재생·일시정지 컨트롤을 조용히 표시해요.");
+            playback.setShowBadge(false);
+            playback.setSound(null, null);
+            playback.enableVibration(false);
+            playback.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+
             nm.createNotificationChannel(schedule);
             nm.createNotificationChannel(updates);
+            nm.createNotificationChannel(playback);
         } catch (Exception ignored) {}
     }
 

@@ -57,12 +57,19 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.0.0).
+ * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.0.1).
  *
  * WebView chrome is completely hidden: the site fills the screen with a clean, theme-matched
  * status bar. Includes pull-to-refresh, offline retry screen, external links to browser/apps,
  * file upload for the admin gallery, JS dialog support, HTML5 fullscreen, self-hosted
- * notifications (daily schedule + new events/notices) and a GitHub-release update checker.
+ * notifications (daily schedule + new events/notices), a GitHub-release update checker and
+ * (v1.0.1) background audio playback via {@link PlaybackService}.
+ *
+ * <p>v1.0.1 background audio: the WebView is no longer paused in {@link #onPause()} while the
+ * page is playing audio, an injected JS observer ({@code AUDIO_OBSERVER_JS}) mirrors the
+ * {@code <audio>} play/pause state and track title to {@link PlaybackService} (foreground service
+ * + silent media notification + partial wake lock), and notification buttons call back into the
+ * page through {@code window.__rescenePlayback.pause()/resume()/stop()}.</p>
  */
 public class MainActivity extends Activity {
 
@@ -90,6 +97,182 @@ public class MainActivity extends Activity {
                     + "o.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme','class']});"
                     + "if(document.body)o.observe(document.body,{attributes:true,attributeFilter:['class']});}"
                     + "}catch(e){}})();";
+
+    /** Injected into the page after load: reports <audio> play/pause state + track title to AudioBridge. */
+    private static final String AUDIO_OBSERVER_JS =
+            "(function(){\n"
+                    + "  try {\n"
+                    + "    if (window.__rescenePlayback) return;\n"
+                    + "    var bridge = window.ResceneAudio;\n"
+                    + "    if (!bridge) return;\n"
+                    + "\n"
+                    + "    var st = { active: null, playing: false, title: '', sub: '' };\n"
+                    + "    var lastKey = '';\n"
+                    + "\n"
+                    + "    function txt(el){\n"
+                    + "      try { return (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : ''); }\n"
+                    + "      catch (e) { return ''; }\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function infoFor(a){\n"
+                    + "      try {\n"
+                    + "        if (!a) return { title: 'RESCENE', sub: 'RESCENE \\u00b7 PULSE' };\n"
+                    + "        if (a.id === 'bgm-audio') return { title: 'Angelic Pulse BGM', sub: 'RESCENE \\u00b7 PULSE \\ud14c\\ub9c8\\uc74c\\uc545' };\n"
+                    + "        var row = a.closest ? a.closest('.song-item, .media-card') : null;\n"
+                    + "        if (row) {\n"
+                    + "          var t = txt(row.querySelector('.song-title, .media-title'));\n"
+                    + "          var s = txt(row.querySelector('.song-sub, .song-album, .media-sub'));\n"
+                    + "          if (t) return { title: t, sub: s || 'RESCENE' };\n"
+                    + "        }\n"
+                    + "        var src = a.currentSrc || a.src || '';\n"
+                    + "        if (src) {\n"
+                    + "          var f = decodeURIComponent(src.split('/').pop() || '').split('?')[0];\n"
+                    + "          if (f) return { title: f.replace(/\\.[a-z0-9]+$/i, ''), sub: 'RESCENE' };\n"
+                    + "        }\n"
+                    + "      } catch (e) {}\n"
+                    + "      return { title: 'RESCENE', sub: 'RESCENE \\u00b7 PULSE' };\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function report(force){\n"
+                    + "      try {\n"
+                    + "        var key = (st.playing ? '1' : '0') + '|' + (st.title || '') + '|' + (st.sub || '');\n"
+                    + "        if (!force && key === lastKey) return;\n"
+                    + "        lastKey = key;\n"
+                    + "        bridge.onState(st.playing, st.title || '', st.sub || '');\n"
+                    + "      } catch (e) {}\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function currentlyPlaying(){\n"
+                    + "      try {\n"
+                    + "        var list = document.getElementsByTagName('audio');\n"
+                    + "        for (var i = 0; i < list.length; i++) {\n"
+                    + "          var a = list[i];\n"
+                    + "          if (a && !a.paused && !a.ended) return a;\n"
+                    + "        }\n"
+                    + "      } catch (e) {}\n"
+                    + "      try { if (st.active && !st.active.paused && !st.active.ended) return st.active; } catch (e) {}\n"
+                    + "      return null;\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function adopt(a){\n"
+                    + "      if (!a) return;\n"
+                    + "      var info = infoFor(a);\n"
+                    + "      st.active = a;\n"
+                    + "      st.title = info.title;\n"
+                    + "      st.sub = info.sub;\n"
+                    + "      st.playing = true;\n"
+                    + "      report(false);\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function onPlayEvent(e){\n"
+                    + "      var a = e && e.target;\n"
+                    + "      if (!a || a.tagName !== 'AUDIO') return;\n"
+                    + "      adopt(a);\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    function onPauseEvent(e){\n"
+                    + "      var a = e && e.target;\n"
+                    + "      if (!a || a.tagName !== 'AUDIO') return;\n"
+                    + "      var cur = currentlyPlaying();\n"
+                    + "      if (cur && cur !== a) return;\n"
+                    + "      if (a !== st.active && st.active && !st.active.paused) return;\n"
+                    + "      st.playing = false;\n"
+                    + "      report(false);\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    document.addEventListener('play', onPlayEvent, true);\n"
+                    + "    document.addEventListener('playing', onPlayEvent, true);\n"
+                    + "    document.addEventListener('pause', onPauseEvent, true);\n"
+                    + "    document.addEventListener('ended', onPauseEvent, true);\n"
+                    + "\n"
+                    + "    // Detached <audio> elements (e.g. the \"new Audio()\" 3-second quiz clip) are not reachable\n"
+                    + "    // through document capture, so also wrap HTMLMediaElement.prototype.play.\n"
+                    + "    try {\n"
+                    + "      var origPlay = HTMLMediaElement.prototype.play;\n"
+                    + "      HTMLMediaElement.prototype.play = function(){\n"
+                    + "        var self = this;\n"
+                    + "        var p = origPlay.apply(self, arguments);\n"
+                    + "        try {\n"
+                    + "          if (p && p.then && self && self.tagName === 'AUDIO') {\n"
+                    + "            p.then(function(){\n"
+                    + "              try { if (!self.paused && !self.ended) adopt(self); } catch (e) {}\n"
+                    + "            }, function(){});\n"
+                    + "          }\n"
+                    + "        } catch (e) {}\n"
+                    + "        return p;\n"
+                    + "      };\n"
+                    + "    } catch (e) {}\n"
+                    + "\n"
+                    + "    // Heartbeat: catches state changes that do not fire a DOM event (e.g. Chromium suspending\n"
+                    + "    // the player on audio-focus loss) and keeps the native notification in sync.\n"
+                    + "    setInterval(function(){\n"
+                    + "      try {\n"
+                    + "        var cur = currentlyPlaying();\n"
+                    + "        if (cur) {\n"
+                    + "          if (cur !== st.active || !st.playing) {\n"
+                    + "            var info = infoFor(cur);\n"
+                    + "            st.active = cur;\n"
+                    + "            st.title = info.title;\n"
+                    + "            st.sub = info.sub;\n"
+                    + "          }\n"
+                    + "          st.playing = true;\n"
+                    + "        } else {\n"
+                    + "          st.playing = false;\n"
+                    + "        }\n"
+                    + "        report(false);\n"
+                    + "      } catch (e) {}\n"
+                    + "    }, 1000);\n"
+                    + "\n"
+                    + "    // Native -> page controls (called from the notification via MainActivity.evaluateJavascript).\n"
+                    + "    window.__rescenePlayback = {\n"
+                    + "      pause: function(){\n"
+                    + "        try {\n"
+                    + "          var list = document.getElementsByTagName('audio');\n"
+                    + "          for (var i = 0; i < list.length; i++) {\n"
+                    + "            try { if (!list[i].paused) list[i].pause(); } catch (e) {}\n"
+                    + "          }\n"
+                    + "          if (st.active && !st.active.paused) st.active.pause();\n"
+                    + "          st.playing = false;\n"
+                    + "          report(true);\n"
+                    + "        } catch (e) {}\n"
+                    + "      },\n"
+                    + "      resume: function(){\n"
+                    + "        try {\n"
+                    + "          var a = (st.active && st.active.tagName === 'AUDIO' && st.active.src) ? st.active\n"
+                    + "                : (document.getElementById('bgm-audio') || document.querySelector('#panel-tracks audio') || document.getElementsByTagName('audio')[0]);\n"
+                    + "          if (!a) { st.playing = false; report(true); return; }\n"
+                    + "          st.active = a;\n"
+                    + "          var info = infoFor(a);\n"
+                    + "          st.title = info.title;\n"
+                    + "          st.sub = info.sub;\n"
+                    + "          var p = a.play();\n"
+                    + "          if (p && p.then) {\n"
+                    + "            p.then(function(){ st.playing = true; report(true); },\n"
+                    + "                   function(){ st.playing = false; report(true); });\n"
+                    + "          } else {\n"
+                    + "            st.playing = !a.paused;\n"
+                    + "            report(true);\n"
+                    + "          }\n"
+                    + "        } catch (e) { st.playing = false; report(true); }\n"
+                    + "      },\n"
+                    + "      stop: function(){\n"
+                    + "        try {\n"
+                    + "          var list = document.getElementsByTagName('audio');\n"
+                    + "          for (var i = 0; i < list.length; i++) { try { list[i].pause(); } catch (e) {} }\n"
+                    + "          if (st.active) { try { st.active.pause(); } catch (e) {} }\n"
+                    + "          st.playing = false;\n"
+                    + "          report(true);\n"
+                    + "        } catch (e) {}\n"
+                    + "      }\n"
+                    + "    };\n"
+                    + "\n"
+                    + "    // Initial sync on injection.\n"
+                    + "    var cur = currentlyPlaying();\n"
+                    + "    if (cur) adopt(cur);\n"
+                    + "    report(true);\n"
+                    + "  } catch (e) {}\n"
+                    + "})();"
+                    ;
 
     private SharedPreferences prefs;
 
@@ -130,6 +313,11 @@ public class MainActivity extends Activity {
     private boolean refreshing = false;
     private String failedUrl = null;
     private long lastBackAt = 0L;
+
+    /** True while the page's JS observer reports a <audio> element actually playing. */
+    private boolean audioPlaying = false;
+    /** True when onPause() actually paused the WebView (kept false while background audio plays). */
+    private boolean webViewPaused = false;
 
     private Runnable activeSettingsRefresh = null;
 
@@ -176,6 +364,16 @@ public class MainActivity extends Activity {
         NotificationHelper.ensureChannels(this);
         ScheduleAlarmScheduler.sync(this);
 
+        // v1.0.1: notification buttons (일시정지/재생/종료) are forwarded into the page's audio.
+        PlaybackService.setControlListener(new PlaybackService.ControlListener() {
+            @Override
+            public void onControl(final String command) {
+                handler.post(new Runnable() {
+                    @Override public void run() { runPlaybackControl(command); }
+                });
+            }
+        });
+
         boolean openHome = getIntent() != null && ACTION_OPEN_HOME.equals(getIntent().getAction());
         if (openHome || savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(START_URL);
@@ -213,7 +411,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        if (webView != null) {
+            webView.onResume();
+            webViewPaused = false;
+            if (audioPlaying) injectAudioObserver(webView);
+        }
         if (activeSettingsRefresh != null) {
             try { activeSettingsRefresh.run(); } catch (Exception ignored) {}
         }
@@ -222,7 +424,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
-        if (webView != null) webView.onPause();
+        // v1.0.1: while a site <audio> (bgm.mp3 / track preview) is playing and background
+        // playback is enabled, do NOT pause the WebView (v1.0.0 paused it unconditionally, which
+        // stopped the music as soon as the screen turned off or the user switched apps).
+        // pauseTimers() is never called. Everything is cleaned up in onDestroy().
+        if (webView != null && !(bgPlaybackEnabled() && audioPlaying)) {
+            try {
+                webView.onPause();
+                webViewPaused = true;
+            } catch (Exception ignored) {}
+        }
         super.onPause();
     }
 
@@ -262,6 +473,8 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         activeSettingsRefresh = null;
+        PlaybackService.setControlListener(null);
+        try { PlaybackService.release(getApplicationContext()); } catch (Exception ignored) {}
         if (webView != null) {
             try {
                 ViewGroup parent = (ViewGroup) webView.getParent();
@@ -295,12 +508,15 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.0.0");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.0.1");
 
         webView.setBackgroundColor(darkTheme ? COLOR_GROUND_DARK : COLOR_GROUND_LIGHT);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         try {
             webView.addJavascriptInterface(new ThemeBridge(), "ResceneApp");
+        } catch (Exception ignored) {}
+        try {
+            webView.addJavascriptInterface(new AudioBridge(), "ResceneAudio");
         } catch (Exception ignored) {}
         if (BuildConfig.DEBUG) {
             try { WebView.setWebContentsDebuggingEnabled(true); } catch (Exception ignored) {}
@@ -335,6 +551,7 @@ public class MainActivity extends Activity {
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
                 hideSplash();
                 evaluateTheme(view);
+                injectAudioObserver(view);
                 if (refreshing) endRefresh();
                 updateRefreshEnabled();
             }
@@ -809,6 +1026,52 @@ public class MainActivity extends Activity {
         try { view.evaluateJavascript(THEME_JS, null); } catch (Exception ignored) {}
     }
 
+    // ------------------------------------------------------------------ background audio (v1.0.1)
+
+    /** JS bridge: the injected observer reports <audio> play/pause state + track title. */
+    private class AudioBridge {
+        @JavascriptInterface
+        public void onState(final boolean playing, final String title, final String sub) {
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (webView == null) return;
+                    audioPlaying = playing;
+                    if (!bgPlaybackEnabled()) {
+                        // Toggle OFF: keep the notification out of the way; audio still plays in foreground.
+                        if (playing) PlaybackService.release(MainActivity.this);
+                        return;
+                    }
+                    PlaybackService.sendState(MainActivity.this, playing, title, sub);
+                }
+            });
+        }
+    }
+
+    private boolean bgPlaybackEnabled() {
+        return prefs.getBoolean(AppPrefs.KEY_BG_PLAYBACK, true);
+    }
+
+    private void injectAudioObserver(WebView view) {
+        try { view.evaluateJavascript(AUDIO_OBSERVER_JS, null); } catch (Exception ignored) {}
+    }
+
+    /** Notification buttons → page controls (window.__rescenePlayback.pause/resume/stop). */
+    private void runPlaybackControl(String command) {
+        if (webView == null) return;
+        String js;
+        if (PlaybackService.CTRL_PAUSE.equals(command)) {
+            js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.pause();}catch(e){}})();";
+        } else if (PlaybackService.CTRL_RESUME.equals(command)) {
+            js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.resume();}catch(e){}})();";
+        } else if (PlaybackService.CTRL_STOP.equals(command)) {
+            js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.stop();}catch(e){}})();";
+        } else {
+            return;
+        }
+        try { webView.evaluateJavascript(js, null); } catch (Exception ignored) {}
+    }
+
     private void applyTheme(boolean dark, boolean force) {
         if (themeApplied && dark == darkTheme && !force) return;
         darkTheme = dark;
@@ -893,6 +1156,7 @@ public class MainActivity extends Activity {
         View content = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
         final Switch swSchedule = content.findViewById(R.id.swSchedule);
         final Switch swUpdates = content.findViewById(R.id.swUpdates);
+        final Switch swBgPlayback = content.findViewById(R.id.swBgPlayback);
         final TextView txtPerm = content.findViewById(R.id.txtPermState);
         final TextView txtStatus = content.findViewById(R.id.txtStatus);
         final TextView btnTestAlarm = content.findViewById(R.id.btnTestAlarm);
@@ -900,6 +1164,7 @@ public class MainActivity extends Activity {
 
         swSchedule.setChecked(prefs.getBoolean(AppPrefs.KEY_SCHEDULE_ENABLED, true));
         swUpdates.setChecked(prefs.getBoolean(AppPrefs.KEY_UPDATES_ENABLED, true));
+        swBgPlayback.setChecked(bgPlaybackEnabled());
 
         final Runnable refresh = new Runnable() {
             @Override
@@ -955,6 +1220,23 @@ public class MainActivity extends Activity {
                 if (isChecked) {
                     Toast.makeText(MainActivity.this,
                             "새 일정이나 새 공지가 올라오면 알려드릴게요",
+                            Toast.LENGTH_SHORT).show();
+                }
+                refresh.run();
+            }
+        });
+        swBgPlayback.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                prefs.edit().putBoolean(AppPrefs.KEY_BG_PLAYBACK, isChecked).apply();
+                if (!isChecked) {
+                    // Keep the current foreground music playing, only remove the background service/notification.
+                    try { PlaybackService.release(MainActivity.this); } catch (Exception ignored) {}
+                    Toast.makeText(MainActivity.this,
+                            "백그라운드 재생을 껐어요 — 앱을 나가면 음악이 멈춰요",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            "백그라운드 재생을 켰어요 — 화면을 꺼도 음악이 계속 재생돼요",
                             Toast.LENGTH_SHORT).show();
                 }
                 refresh.run();

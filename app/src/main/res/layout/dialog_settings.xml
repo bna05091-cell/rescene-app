@@ -95,6 +95,59 @@
                 android:showText="false" />
         </LinearLayout>
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#1A3D6CB9" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="10dp"
+            android:paddingBottom="6dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🎧 백그라운드 재생"
+                    android:textColor="@color/ink"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="화면을 꺼도 배경음악·트랙 미리듣기가 계속 재생돼요"
+                    android:textColor="@color/ink_soft"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/swBgPlayback"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="백그라운드 재생 켜기 또는 끄기"
+                android:showText="false" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:lineSpacingExtra="2dp"
+            android:text="※ 재생 중에는 상단바에 곡 제목과 일시정지·재생·종료 버튼이 조용히 표시돼요. 유튜브 임베드 영상은 유튜브 정책상 백그라운드 재생이 제한될 수 있어요."
+            android:textColor="@color/ink_soft"
+            android:textSize="11sp" />
+
         <TextView
             android:id="@+id/txtPermState"
             android:layout_width="match_parent"

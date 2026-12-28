@@ -18,6 +18,8 @@ public final class AppPrefs {
     public static final String KEY_SKIPPED_VERSION = "skipped_update_version";
     public static final String KEY_DARK = "last_theme_dark";
     public static final String KEY_BELL_Y = "bell_y";
+    /** v1.0.1: keep site audio (bgm.mp3 / track previews) playing in the background (default ON). */
+    public static final String KEY_BG_PLAYBACK = "bg_playback_enabled";
 
     private AppPrefs() {}
 
