@@ -1,0 +1,27 @@
+package com.yejun.rescene;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** Central SharedPreferences keys for the RESCENE app. */
+public final class AppPrefs {
+
+    public static final String NAME = "rescene_prefs";
+
+    public static final String KEY_SCHEDULE_ENABLED = "notif_schedule_enabled";
+    public static final String KEY_UPDATES_ENABLED = "notif_updates_enabled";
+    public static final String KEY_NOTIF_ASKED = "notif_asked";
+    public static final String KEY_LAST_SCHEDULE_DATE = "last_schedule_date";
+    public static final String KEY_SNAP_EVENTS = "snap_events";
+    public static final String KEY_SNAP_NOTICES = "snap_notices";
+    public static final String KEY_LAST_UPDATE_CHECK = "last_update_check";
+    public static final String KEY_SKIPPED_VERSION = "skipped_update_version";
+    public static final String KEY_DARK = "last_theme_dark";
+    public static final String KEY_BELL_Y = "bell_y";
+
+    private AppPrefs() {}
+
+    public static SharedPreferences get(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+}

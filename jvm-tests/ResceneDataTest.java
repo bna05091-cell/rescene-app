@@ -1,0 +1,184 @@
+import com.yejun.rescene.MiniJson;
+import com.yejun.rescene.ReleaseLogic;
+import com.yejun.rescene.ResceneData;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Plain-JVM unit tests for the pure-Java logic (no JUnit / Android dependencies).
+ * Run: ./jvm-tests/run-tests.sh
+ */
+public class ResceneDataTest {
+
+    private static int passed = 0;
+    private static int failed = 0;
+
+    private static void check(boolean cond, String name) {
+        if (cond) {
+            passed++;
+            System.out.println("  PASS  " + name);
+        } else {
+            failed++;
+            System.out.println("  FAIL  " + name);
+        }
+    }
+
+    private static void eq(Object expected, Object actual, String name) {
+        boolean ok = expected == null ? actual == null : expected.equals(actual);
+        if (ok) {
+            passed++;
+            System.out.println("  PASS  " + name);
+        } else {
+            failed++;
+            System.out.println("  FAIL  " + name + "\n        expected: " + expected + "\n        actual:   " + actual);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        String indexPath = args.length > 0 ? args[0] : "/workspace/rescene-web-deploy/index.html";
+        String html = new String(Files.readAllBytes(Paths.get(indexPath)), StandardCharsets.UTF_8);
+
+        System.out.println("[1] FIXED_EVENTS / RECURRING_EVENTS parsing from live homepage HTML");
+        ResceneData.EventsData data = ResceneData.parseEvents(html);
+        check(data != null, "parseEvents returns data");
+        check(data != null && data.fixed.size() > 40, "FIXED_EVENTS has >40 dates (" + (data == null ? 0 : data.fixed.size()) + ")");
+        check(data != null && data.recurring.size() == 6, "RECURRING_EVENTS has 6 entries (" + (data == null ? 0 : data.recurring.size()) + ")");
+
+        List<String> dec29 = ResceneData.eventsOn(html, "2026-12-29");
+        eq(3, dec29.size(), "2026-12-29 has 3 fixed events");
+        eq("📺 10:00 MBC 가요대제전 단독 사전녹화 (500명+예비 20명 원복 확정)", dec29.get(0), "first 12-29 event text exact");
+        eq("🛍 CU 리센느 삼각김밥 6종 출시", dec29.get(2), "last 12-29 event text exact");
+        eq("3건 · 10:00 MBC 가요대제전 단독 사전녹화 외 2건",
+                ResceneData.formatScheduleContent(dec29), "formatScheduleContent real 12-29");
+
+        List<String> dec28 = ResceneData.eventsOn(html, "2026-12-28");
+        eq(0, dec28.size(), "2026-12-28 has no official events");
+
+        List<String> nov29 = ResceneData.eventsOn(html, "2026-11-29");
+        eq(2, nov29.size(), "2026-11-29 combines recurring + fixed");
+        eq("🎂 미나미 생일 (2006년생)", nov29.get(0), "recurring event comes first (site order)");
+        eq("📺 KBS2 〈1박 2일〉 출연 (전원)", nov29.get(1), "fixed event second");
+
+        List<String> mar26 = ResceneData.eventsOn(html, "2026-03-26");
+        eq(1, mar26.size(), "2026-03-26 recurring debut anniversary");
+        eq("🎉 리센느 데뷔 기념일 (2024.03.26)", mar26.get(0), "recurring debut text");
+
+        System.out.println("[2] Notification formatting (steering example)");
+        List<String> two = java.util.Arrays.asList(
+                "🏆 20:50 2026 MBC 방송연예대상 (미나미 MC · 원이 시상자)",
+                "📺 19:00 UP 코노 시즌 2 MC");
+        eq("2건 · 20:50 2026 MBC 방송연예대상 외 1건",
+                ResceneData.formatScheduleContent(two), "steering example content string");
+        eq("20:50 2026 MBC 방송연예대상",
+                ResceneData.shortLabel("🏆 20:50 2026 MBC 방송연예대상 (미나미 MC · 원이 시상자)"),
+                "shortLabel strips emoji + trailing paren");
+        eq("• 🏆 20:50 2026 MBC 방송연예대상 (미나미 MC · 원이 시상자)\n• 📺 19:00 UP 코노 시즌 2 MC",
+                ResceneData.formatScheduleBigText(two), "bigText lists all events");
+        eq("미니 4집 《PULSE》 · 타이틀 〈With〉 발매",
+                ResceneData.shortLabel("💿 미니 4집 《PULSE》 · 타이틀 〈With〉 발매"), "shortLabel keeps inner brackets");
+        check(ResceneData.shortLabel("📺 아주 긴 일정 제목이 계속 이어져서 마흔 글자가 넘어가는 경우 테스트 문장입니다").endsWith("…"),
+                "shortLabel truncates long text with ellipsis");
+
+        System.out.println("[3] Snapshot & new-event diff");
+        String snap1 = ResceneData.encodeEventSnapshot(data);
+        String snap2 = ResceneData.encodeEventSnapshot(data);
+        eq(snap1, snap2, "snapshot is deterministic");
+        eq(0, ResceneData.diffEvents(snap1, data).size(), "no diff against itself");
+
+        String added = html.replace("\"2026-12-28\": [", "\"2026-12-28\": [\"📢 테스트 새 일정\", \"📺 15:00 테스트 방송\"], \"2099-01-01\": [");
+        // Simpler: directly inject a brand-new date entry right after FIXED_EVENTS = {
+        String added2 = html.replace("const FIXED_EVENTS = {", "const FIXED_EVENTS = {\n    \"2027-03-01\": [\"📢 새 일정 테스트\", \"🎤 19:00 테스트 콘서트 (서울)\"],");
+        ResceneData.EventsData cur2 = ResceneData.parseEvents(added2);
+        List<String> diff = ResceneData.diffEvents(snap1, cur2);
+        eq(2, diff.size(), "two new events detected");
+        eq("2027-03-01\t📢 새 일정 테스트", diff.get(0), "diff line keeps date + text");
+        eq("03/01 · 새 일정 테스트 외 1건", ResceneData.formatDiffEventsContent(diff), "diff content summary");
+        String snapNew = ResceneData.encodeEventSnapshot(cur2);
+        eq(0, ResceneData.diffEvents(snapNew, cur2).size(), "diff empty after new snapshot saved");
+        check(ResceneData.diffEvents(snapNew, data).isEmpty(), "removed event is not reported as new");
+
+        System.out.println("[4] /api/load notices parsing (escaped JSON like Flask jsonify)");
+        String loadJson = "{\"chats\":[{\"id\":1,\"text\":\"\\ucc44\\ud305\"}],\"photos\":[],"
+                + "\"notices\":["
+                + "{\"created_at\":1797949829385,\"id\":\"n_1797949829374_e52d73\",\"text\":\"\\uc5f0\\uc2b5 \\uacf5\\uc9c0 \\uc0c8 \\uae00\",\"time_label\":\"\\ubc29\\uae08\"},"
+                + "{\"created_at\":1797850000000,\"id\":\"n_1700000000000_abc123\",\"text\":\"\\uc774\\uc804 \\uacf5\\uc9c0\",\"time_label\":\"\\uc5b4\\uc81c\"}]}";
+        List<ResceneData.Notice> notices = ResceneData.parseNotices(loadJson);
+        check(notices != null && notices.size() == 2, "parseNotices returns 2 notices");
+        eq("연습 공지 새 글", notices.get(0).text, "unicode escapes decoded");
+        eq("n_1797949829374_e52d73", notices.get(0).id, "live-format string notice id parsed");
+        eq("n_1797949829374_e52d73,n_1700000000000_abc123", ResceneData.encodeNoticeIds(notices), "encodeNoticeIds csv");
+        List<ResceneData.Notice> newOnes = ResceneData.diffNotices("n_1700000000000_abc123", notices);
+        eq(1, newOnes.size(), "diffNotices finds only the new notice");
+        eq("연습 공지 새 글", newOnes.get(0).text, "new notice text");
+        eq(0, ResceneData.diffNotices("n_1797949829374_e52d73,n_1700000000000_abc123", notices).size(), "no new notice after snapshot");
+        List<ResceneData.Notice> firstRun = ResceneData.diffNotices(null, notices);
+        eq(0, firstRun.size(), "baseline (null) never alerts on existing notices");
+        List<ResceneData.Notice> numericIds = ResceneData.parseNotices("{\"notices\":[{\"id\":12,\"text\":\"a\"},{\"id\":11,\"text\":\"b\"}]}");
+        eq("12,11", ResceneData.encodeNoticeIds(numericIds), "numeric notice ids tolerated");
+
+        System.out.println("[5] MiniJson");
+        Object parsed = MiniJson.parse("{\"a\":[1,2.5,true,false,null,\"x\\\"y\\u0041\"],\"b\":{\"k\":\"v\"}}");
+        check(parsed instanceof Map, "parses nested object");
+        Map<?, ?> m = (Map<?, ?>) parsed;
+        List<?> arr = (List<?>) m.get("a");
+        eq(1L, arr.get(0), "integer parsed as Long");
+        eq(2.5, arr.get(1), "decimal parsed as Double");
+        eq(Boolean.TRUE, arr.get(2), "true");
+        eq(Boolean.FALSE, arr.get(3), "false");
+        eq(null, arr.get(4), "null");
+        eq("x\"yA", arr.get(5), "string escapes + \\u");
+        eq(null, MiniJson.parse("{broken"), "malformed JSON returns null");
+
+        System.out.println("[6] GitHub release parsing + semver compare");
+        String releaseJson = "{\"tag_name\":\"v1.0.1\",\"html_url\":\"https://github.com/bna05091-cell/rescene-app/releases/tag/v1.0.1\","
+                + "\"body\":\"## 변경 사항\\n- 알림 개선\\n- 버그 수정\","
+                + "\"assets\":[{\"name\":\"notes.txt\",\"browser_download_url\":\"https://example.com/notes.txt\"},"
+                + "{\"name\":\"RESCENE-App-v1.0.1.apk\",\"browser_download_url\":\"https://github.com/bna05091-cell/rescene-app/releases/download/v1.0.1/RESCENE-App-v1.0.1.apk\"}]}";
+        ReleaseLogic.ReleaseInfo info = ReleaseLogic.parseLatestRelease(releaseJson);
+        check(info != null, "release parsed");
+        eq("1.0.1", info.version, "v prefix removed from tag_name");
+        eq("v1.0.1", info.tagName, "raw tag preserved");
+        eq("https://github.com/bna05091-cell/rescene-app/releases/download/v1.0.1/RESCENE-App-v1.0.1.apk", info.apkUrl, "apk asset url selected");
+        check(info.body.contains("알림 개선"), "release body parsed");
+
+        ReleaseLogic.ReleaseInfo noApk = ReleaseLogic.parseLatestRelease(
+                "{\"tag_name\":\"2.0.0\",\"html_url\":\"https://github.com/x/y/releases/tag/2.0.0\",\"assets\":[]}");
+        check(noApk != null && noApk.apkUrl == null && noApk.htmlUrl != null, "no .apk asset -> apkUrl null, htmlUrl kept");
+        eq(null, ReleaseLogic.parseLatestRelease("{\"assets\":[]}"), "missing tag_name -> null");
+        eq(null, ReleaseLogic.parseLatestRelease("Not Found"), "404 body -> null");
+
+        check(ReleaseLogic.isNewerVersion("1.0.0", "1.0.1"), "1.0.0 < 1.0.1");
+        check(!ReleaseLogic.isNewerVersion("v1.0.0", "1.0.0"), "v1.0.0 == 1.0.0 (not newer)");
+        check(ReleaseLogic.isNewerVersion("1.0.9", "1.0.10"), "1.0.9 < 1.0.10 (numeric, not string)");
+        check(!ReleaseLogic.isNewerVersion("1.0.10", "1.0.9"), "1.0.10 > 1.0.9");
+        check(ReleaseLogic.isNewerVersion("1.0.0", "v1.1.0"), "v prefix accepted on latest");
+        check(ReleaseLogic.isNewerVersion("1.0.0", "2.0"), "missing segment treated as 0");
+        check(ReleaseLogic.isNewerVersion("1.2.3", "1.2.3.1"), "4th segment newer");
+        check(ReleaseLogic.isNewerVersion("1.0.0", "1.0.1-beta"), "prerelease suffix of higher version");
+        check(!ReleaseLogic.isNewerVersion("1.0.0", "1.0.0-beta"), "same numeric with prerelease not newer");
+        check(!ReleaseLogic.isNewerVersion("1.0.0", ""), "empty latest invalid");
+        check(!ReleaseLogic.isNewerVersion("1.0.0", "abc"), "non-numeric latest invalid");
+        check(!ReleaseLogic.isNewerVersion("1.0.0", "1.0.x"), "bad segment invalid");
+        check(!ReleaseLogic.isNewerVersion("", "1.0.1"), "empty current invalid");
+        check(!ReleaseLogic.isNewerVersion("1.0.0", "1.0.0"), "equal is not newer");
+
+        String longBody = new String(new char[600]).replace('\0', 'A');
+        String sum = ReleaseLogic.summarizeBody(longBody, 400);
+        check(sum.length() <= 400 && sum.endsWith("…"), "summarizeBody caps at 400 chars with ellipsis");
+        eq("짧은 노트", ReleaseLogic.summarizeBody("  짧은 노트  ", 400), "summarizeBody trims short body");
+        eq("", ReleaseLogic.summarizeBody(null, 400), "summarizeBody null -> empty");
+
+        System.out.println("[7] KST date key");
+        eq("2026-12-29", ResceneData.dateKeyKst(Instant.parse("2026-12-28T15:00:00Z").toEpochMilli()), "15:00Z = next day 00:00 KST");
+        eq("2026-12-28", ResceneData.dateKeyKst(Instant.parse("2026-12-28T14:59:59Z").toEpochMilli()), "14:59:59Z = 23:59:59 KST same day");
+
+        System.out.println();
+        System.out.println("RESULT: " + passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+}

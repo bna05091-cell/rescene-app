@@ -1,0 +1,54 @@
+name: Build RESCENE APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      - name: Run JVM unit tests (pure Java logic)
+        run: |
+          mkdir -p build/jvm-tests
+          curl -fsSL https://ji1313.pythonanywhere.com/ -o build/index-fixture.html
+          javac -encoding UTF-8 -d build/jvm-tests \
+            app/src/main/java/com/yejun/rescene/MiniJson.java \
+            app/src/main/java/com/yejun/rescene/ResceneData.java \
+            app/src/main/java/com/yejun/rescene/ReleaseLogic.java \
+            app/src/main/java/com/yejun/rescene/HttpFetcher.java \
+            jvm-tests/ResceneDataTest.java
+          java -Dfile.encoding=UTF-8 -cp build/jvm-tests ResceneDataTest build/index-fixture.html
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Copy APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk RESCENE-App-v1.0.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RESCENE-App-v1.0.0
+          path: RESCENE-App-v1.0.0.apk

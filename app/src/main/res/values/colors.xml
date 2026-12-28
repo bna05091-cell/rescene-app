@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Site palette (light: PULSE angel theme / dark: data-theme="dark") -->
+    <color name="ground">#F7FBFF</color>
+    <color name="ground_dark">#0C1222</color>
+    <color name="ink">#1B2844</color>
+    <color name="ink_soft">#53688F</color>
+    <color name="ink_dark">#F1F5FF</color>
+    <color name="ink_soft_dark">#A8B7D8</color>
+    <color name="accent">#3D6CB9</color>
+    <color name="accent_deep">#244A8C</color>
+    <color name="accent_dark">#7AA7FF</color>
+    <color name="accent_soft">#E6F0FF</color>
+    <color name="accent_soft_dark">#1E2D4D</color>
+    <color name="grad_start">#4F7FD1</color>
+    <color name="grad_end">#8270D9</color>
+    <color name="white">#FFFFFF</color>
+</resources>
