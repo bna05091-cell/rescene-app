@@ -26,7 +26,8 @@ public final class TodayScheduleNotifier {
                 String today = ResceneData.todayKstKey();
                 if (today.equals(sp.getString(AppPrefs.KEY_LAST_SCHEDULE_DATE, ""))) return false;
 
-                String html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL, 6000, 8000, "text/html");
+                String html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL,
+                        HttpFetcher.DEFAULT_TIMEOUT_MS, HttpFetcher.DEFAULT_TIMEOUT_MS, "text/html");
                 if (html == null) return false;
                 List<String> events = ResceneData.eventsOn(html, today);
                 if (events.isEmpty()) return false;
@@ -42,7 +43,8 @@ public final class TodayScheduleNotifier {
 
             // ---- test notification ----
             if (!NotificationHelper.areNotificationsEnabled(app)) return false;
-            String html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL, 7000, 7000, "text/html");
+            String html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL,
+                    HttpFetcher.DEFAULT_TIMEOUT_MS, HttpFetcher.DEFAULT_TIMEOUT_MS, "text/html");
             List<String> events = html == null
                     ? new ArrayList<String>()
                     : ResceneData.eventsOn(html, ResceneData.todayKstKey());

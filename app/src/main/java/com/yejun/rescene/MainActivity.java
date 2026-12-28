@@ -4,23 +4,33 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Base64;
 import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -31,6 +41,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -52,30 +63,55 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.0.2).
+ * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.1.0).
  *
  * WebView chrome is completely hidden: the site fills the screen with a clean, theme-matched
  * status bar. Includes pull-to-refresh, offline retry screen, external links to browser/apps,
  * file upload for the admin gallery, JS dialog support, HTML5 fullscreen, self-hosted
- * notifications (daily schedule + new events/notices), a GitHub-release update checker and
- * (v1.0.1) background audio playback via {@link PlaybackService}.
+ * notifications (daily schedule + new events/notices), a GitHub-release update checker,
+ * background audio playback via {@link PlaybackService}, and gallery photo saving via a
+ * {@link DownloadListener} (v1.1.0).
  *
- * <p>v1.0.2 performance: the WebView is explicitly put on a hardware layer, its renderer is kept
- * at {@code RENDERER_PRIORITY_IMPORTANT}, offscreen pre-rastering is enabled for smoother
- * scrolling, and the injected audio observer's backup polling was relaxed from 1s to 3.5s (and is
- * skipped while the page is hidden and nothing is playing). UI, features, notifications and
- * background playback are unchanged.</p>
+ * <p>v1.1.0 full upgrade (from the audit):</p>
+ * <ul>
+ *   <li>pull-to-refresh indicator no longer sticks forever when the reload fails
+ *       ({@link #showError} hides it),</li>
+ *   <li>real native {@code MediaSession} in {@link PlaybackService} — album art, progress bar and
+ *       lock-screen seek; the JS observer now also reports {@code currentTime}, {@code duration}
+ *       and cover {@code art} URL,</li>
+ *   <li>gallery photo "저장" ({@code <a download>}) actually saves to {@code Pictures/RESCENE}
+ *       through {@code MediaStore} (data:/blob:/https: images),</li>
+ *   <li>{@link HttpFetcher} gzip support + {@code RESCENE-App/1.1.0} UA,</li>
+ *   <li>in-app APK download + install screen ({@link UpdateChecker} + {@code DownloadManager} +
+ *       {@link ApkFileProvider}),</li>
+ *   <li>clean WebView recreation after a renderer crash, playback kept across config changes
+ *       ({@code PlaybackService.release} only when {@code isFinishing()}),
+ *       {@code allowBackup=false}, {@code MIXED_CONTENT_NEVER_ALLOW}, dark-mode dialogs,
+ *       light haptic feedback on the bell/main buttons.</li>
+ * </ul>
  *
- * <p>v1.0.1 background audio: the WebView is no longer paused in {@link #onPause()} while the
- * page is playing audio, an injected JS observer ({@code AUDIO_OBSERVER_JS}) mirrors the
- * {@code <audio>} play/pause state and track title to {@link PlaybackService} (foreground service
- * + silent media notification + partial wake lock), and notification buttons call back into the
- * page through {@code window.__rescenePlayback.pause()/resume()/stop()}.</p>
+ * <p>v1.0.2 performance is kept: the WebView stays on a hardware layer, its renderer keeps
+ * {@code RENDERER_PRIORITY_IMPORTANT}, offscreen pre-rastering stays on, and the injected audio
+ * observer's backup polling stays at 3.5s (skipped while hidden and idle).</p>
  */
 public class MainActivity extends Activity {
 
@@ -104,184 +140,267 @@ public class MainActivity extends Activity {
                     + "if(document.body)o.observe(document.body,{attributes:true,attributeFilter:['class']});}"
                     + "}catch(e){}})();";
 
-    /** Injected into the page after load: reports <audio> play/pause state + track title to AudioBridge. */
-    private static final String AUDIO_OBSERVER_JS =
-            "(function(){\n"
-                    + "  try {\n"
-                    + "    if (window.__rescenePlayback) return;\n"
-                    + "    var bridge = window.ResceneAudio;\n"
-                    + "    if (!bridge) return;\n"
-                    + "\n"
-                    + "    var st = { active: null, playing: false, title: '', sub: '' };\n"
-                    + "    var lastKey = '';\n"
-                    + "\n"
-                    + "    function txt(el){\n"
-                    + "      try { return (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : ''); }\n"
-                    + "      catch (e) { return ''; }\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function infoFor(a){\n"
-                    + "      try {\n"
-                    + "        if (!a) return { title: 'RESCENE', sub: 'RESCENE \\u00b7 PULSE' };\n"
-                    + "        if (a.id === 'bgm-audio') return { title: 'Angelic Pulse BGM', sub: 'RESCENE \\u00b7 PULSE \\ud14c\\ub9c8\\uc74c\\uc545' };\n"
-                    + "        var row = a.closest ? a.closest('.song-item, .media-card') : null;\n"
-                    + "        if (row) {\n"
-                    + "          var t = txt(row.querySelector('.song-title, .media-title'));\n"
-                    + "          var s = txt(row.querySelector('.song-sub, .song-album, .media-sub'));\n"
-                    + "          if (t) return { title: t, sub: s || 'RESCENE' };\n"
-                    + "        }\n"
-                    + "        var src = a.currentSrc || a.src || '';\n"
-                    + "        if (src) {\n"
-                    + "          var f = decodeURIComponent(src.split('/').pop() || '').split('?')[0];\n"
-                    + "          if (f) return { title: f.replace(/\\.[a-z0-9]+$/i, ''), sub: 'RESCENE' };\n"
-                    + "        }\n"
-                    + "      } catch (e) {}\n"
-                    + "      return { title: 'RESCENE', sub: 'RESCENE \\u00b7 PULSE' };\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function report(force){\n"
-                    + "      try {\n"
-                    + "        var key = (st.playing ? '1' : '0') + '|' + (st.title || '') + '|' + (st.sub || '');\n"
-                    + "        if (!force && key === lastKey) return;\n"
-                    + "        lastKey = key;\n"
-                    + "        bridge.onState(st.playing, st.title || '', st.sub || '');\n"
-                    + "      } catch (e) {}\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function currentlyPlaying(){\n"
-                    + "      try {\n"
-                    + "        var list = document.getElementsByTagName('audio');\n"
-                    + "        for (var i = 0; i < list.length; i++) {\n"
-                    + "          var a = list[i];\n"
-                    + "          if (a && !a.paused && !a.ended) return a;\n"
-                    + "        }\n"
-                    + "      } catch (e) {}\n"
-                    + "      try { if (st.active && !st.active.paused && !st.active.ended) return st.active; } catch (e) {}\n"
-                    + "      return null;\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function adopt(a){\n"
-                    + "      if (!a) return;\n"
-                    + "      var info = infoFor(a);\n"
-                    + "      st.active = a;\n"
-                    + "      st.title = info.title;\n"
-                    + "      st.sub = info.sub;\n"
-                    + "      st.playing = true;\n"
-                    + "      report(false);\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function onPlayEvent(e){\n"
-                    + "      var a = e && e.target;\n"
-                    + "      if (!a || a.tagName !== 'AUDIO') return;\n"
-                    + "      adopt(a);\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    function onPauseEvent(e){\n"
-                    + "      var a = e && e.target;\n"
-                    + "      if (!a || a.tagName !== 'AUDIO') return;\n"
-                    + "      var cur = currentlyPlaying();\n"
-                    + "      if (cur && cur !== a) return;\n"
-                    + "      if (a !== st.active && st.active && !st.active.paused) return;\n"
-                    + "      st.playing = false;\n"
-                    + "      report(false);\n"
-                    + "    }\n"
-                    + "\n"
-                    + "    document.addEventListener('play', onPlayEvent, true);\n"
-                    + "    document.addEventListener('playing', onPlayEvent, true);\n"
-                    + "    document.addEventListener('pause', onPauseEvent, true);\n"
-                    + "    document.addEventListener('ended', onPauseEvent, true);\n"
-                    + "\n"
-                    + "    // Detached <audio> elements (e.g. the \"new Audio()\" 3-second quiz clip) are not reachable\n"
-                    + "    // through document capture, so also wrap HTMLMediaElement.prototype.play.\n"
-                    + "    try {\n"
-                    + "      var origPlay = HTMLMediaElement.prototype.play;\n"
-                    + "      HTMLMediaElement.prototype.play = function(){\n"
-                    + "        var self = this;\n"
-                    + "        var p = origPlay.apply(self, arguments);\n"
-                    + "        try {\n"
-                    + "          if (p && p.then && self && self.tagName === 'AUDIO') {\n"
-                    + "            p.then(function(){\n"
-                    + "              try { if (!self.paused && !self.ended) adopt(self); } catch (e) {}\n"
-                    + "            }, function(){});\n"
-                    + "          }\n"
-                    + "        } catch (e) {}\n"
-                    + "        return p;\n"
-                    + "      };\n"
-                    + "    } catch (e) {}\n"
-                    + "\n"
-                    + "    // Low-overhead backup heartbeat (v1.0.2): state changes are normally caught by the\n"
-                    + "    // play/playing/pause/ended events above; this 3.5s poll only covers changes that do\n"
-                    + "    // not fire a DOM event (e.g. Chromium suspending the player on audio-focus loss)\n"
-                    + "    // and is skipped while the page is hidden and nothing is playing.\n"
-                    + "    setInterval(function(){\n"
-                    + "      try {\n"
-                    + "        if (document.hidden && !st.playing) return;\n"
-                    + "        var cur = currentlyPlaying();\n"
-                    + "        if (cur) {\n"
-                    + "          if (cur !== st.active || !st.playing) {\n"
-                    + "            var info = infoFor(cur);\n"
-                    + "            st.active = cur;\n"
-                    + "            st.title = info.title;\n"
-                    + "            st.sub = info.sub;\n"
-                    + "          }\n"
-                    + "          st.playing = true;\n"
-                    + "        } else {\n"
-                    + "          st.playing = false;\n"
-                    + "        }\n"
-                    + "        report(false);\n"
-                    + "      } catch (e) {}\n"
-                    + "    }, 3500);\n"
-                    + "\n"
-                    + "    // Native -> page controls (called from the notification via MainActivity.evaluateJavascript).\n"
-                    + "    window.__rescenePlayback = {\n"
-                    + "      pause: function(){\n"
-                    + "        try {\n"
-                    + "          var list = document.getElementsByTagName('audio');\n"
-                    + "          for (var i = 0; i < list.length; i++) {\n"
-                    + "            try { if (!list[i].paused) list[i].pause(); } catch (e) {}\n"
-                    + "          }\n"
-                    + "          if (st.active && !st.active.paused) st.active.pause();\n"
-                    + "          st.playing = false;\n"
-                    + "          report(true);\n"
-                    + "        } catch (e) {}\n"
-                    + "      },\n"
-                    + "      resume: function(){\n"
-                    + "        try {\n"
-                    + "          var a = (st.active && st.active.tagName === 'AUDIO' && st.active.src) ? st.active\n"
-                    + "                : (document.getElementById('bgm-audio') || document.querySelector('#panel-tracks audio') || document.getElementsByTagName('audio')[0]);\n"
-                    + "          if (!a) { st.playing = false; report(true); return; }\n"
-                    + "          st.active = a;\n"
-                    + "          var info = infoFor(a);\n"
-                    + "          st.title = info.title;\n"
-                    + "          st.sub = info.sub;\n"
-                    + "          var p = a.play();\n"
-                    + "          if (p && p.then) {\n"
-                    + "            p.then(function(){ st.playing = true; report(true); },\n"
-                    + "                   function(){ st.playing = false; report(true); });\n"
-                    + "          } else {\n"
-                    + "            st.playing = !a.paused;\n"
-                    + "            report(true);\n"
-                    + "          }\n"
-                    + "        } catch (e) { st.playing = false; report(true); }\n"
-                    + "      },\n"
-                    + "      stop: function(){\n"
-                    + "        try {\n"
-                    + "          var list = document.getElementsByTagName('audio');\n"
-                    + "          for (var i = 0; i < list.length; i++) { try { list[i].pause(); } catch (e) {} }\n"
-                    + "          if (st.active) { try { st.active.pause(); } catch (e) {} }\n"
-                    + "          st.playing = false;\n"
-                    + "          report(true);\n"
-                    + "        } catch (e) {}\n"
-                    + "      }\n"
-                    + "    };\n"
-                    + "\n"
-                    + "    // Initial sync on injection.\n"
-                    + "    var cur = currentlyPlaying();\n"
-                    + "    if (cur) adopt(cur);\n"
-                    + "    report(true);\n"
-                    + "  } catch (e) {}\n"
-                    + "})();"
-                    ;
+    /**
+     * Injected into the page after load: reports <audio> play/pause state, track title, position,
+     * duration and cover art URL (v1.1.0) to the AudioBridge. Keeps the 3.5s low-overhead backup
+     * poll and the play/playing/pause/ended events; adds seeked/durationchange/loadedmetadata.
+     */
+    private static final String AUDIO_OBSERVER_JS = """
+            (function(){
+              try {
+                if (window.__rescenePlayback) return;
+                var bridge = window.ResceneAudio;
+                if (!bridge) return;
+
+                var st = { active: null, playing: false, title: '', sub: '', art: '', dur: 0 };
+                var lastKey = '';
+
+                function txt(el){
+                  try { return (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : ''); }
+                  catch (e) { return ''; }
+                }
+
+                function absUrl(u){
+                  try { return new URL(u, location.href).href; } catch (e) { return ''; }
+                }
+
+                function artFor(title){
+                  try {
+                    if (typeof window.__resceneArtFor === 'function') {
+                      var a = window.__resceneArtFor(title);
+                      if (a) return absUrl(a);
+                    }
+                  } catch (e) {}
+                  return absUrl('hero-bg.jpg');
+                }
+
+                function infoFor(a){
+                  try {
+                    if (!a) return { title: 'RESCENE', sub: 'RESCENE · PULSE', art: artFor('') };
+                    if (a.id === 'bgm-audio') return { title: 'Angelic Pulse BGM', sub: 'RESCENE · PULSE 테마음악', art: absUrl('minami.jpg') };
+                    var row = a.closest ? a.closest('.song-item, .media-card') : null;
+                    if (row) {
+                      var t = txt(row.querySelector('.song-title, .media-title'));
+                      var s = txt(row.querySelector('.song-sub, .song-album, .media-sub'));
+                      if (t) return { title: t, sub: s || 'RESCENE', art: artFor(t) };
+                    }
+                    var src = a.currentSrc || a.src || '';
+                    if (src) {
+                      var f = decodeURIComponent(src.split('/').pop() || '').split('?')[0];
+                      if (f) {
+                        var t2 = f.replace(/\\.[a-z0-9]+$/i, '');
+                        return { title: t2, sub: 'RESCENE', art: artFor(t2) };
+                      }
+                    }
+                  } catch (e) {}
+                  return { title: 'RESCENE', sub: 'RESCENE · PULSE', art: artFor('') };
+                }
+
+                function currentlyPlaying(){
+                  try {
+                    var list = document.getElementsByTagName('audio');
+                    for (var i = 0; i < list.length; i++) {
+                      var a = list[i];
+                      if (a && !a.paused && !a.ended) return a;
+                    }
+                  } catch (e) {}
+                  try { if (st.active && !st.active.paused && !st.active.ended) return st.active; } catch (e) {}
+                  return null;
+                }
+
+                function report(force){
+                  try {
+                    var a = st.active;
+                    var posMs = 0, durMs = st.dur || 0;
+                    if (a) {
+                      try {
+                        var ct = a.currentTime, d = a.duration;
+                        posMs = Math.max(0, Math.round((isFinite(ct) ? ct : 0) * 1000));
+                        if (isFinite(d) && d > 0) { durMs = Math.round(d * 1000); st.dur = durMs; }
+                      } catch (e) {}
+                    }
+                    var posSec = Math.floor(posMs / 1000);
+                    var key = (st.playing ? '1' : '0') + '|' + (st.title || '') + '|' + (st.sub || '') + '|'
+                            + (st.art || '') + '|' + (durMs || 0) + '|' + (st.playing ? '-' : posSec);
+                    if (!force && key === lastKey) return;
+                    lastKey = key;
+                    bridge.onState(st.playing, st.title || '', st.sub || '', posMs, durMs || 0, st.art || '');
+                  } catch (e) {}
+                }
+
+                function adopt(a){
+                  if (!a) return;
+                  var info = infoFor(a);
+                  st.active = a;
+                  st.title = info.title;
+                  st.sub = info.sub;
+                  st.art = info.art;
+                  st.playing = true;
+                  try { if (isFinite(a.duration) && a.duration > 0) st.dur = Math.round(a.duration * 1000); } catch (e) {}
+                  report(false);
+                }
+
+                function onPlayEvent(e){
+                  var a = e && e.target;
+                  if (!a || a.tagName !== 'AUDIO') return;
+                  adopt(a);
+                }
+
+                function onPauseEvent(e){
+                  var a = e && e.target;
+                  if (!a || a.tagName !== 'AUDIO') return;
+                  var cur = currentlyPlaying();
+                  if (cur && cur !== a) return;
+                  if (a !== st.active && st.active && !st.active.paused) return;
+                  st.playing = false;
+                  report(false);
+                }
+
+                function onMetaEvent(e){
+                  var a = e && e.target;
+                  if (!a || a.tagName !== 'AUDIO' || a !== st.active) return;
+                  try { if (isFinite(a.duration) && a.duration > 0) st.dur = Math.round(a.duration * 1000); } catch (err) {}
+                  report(false);
+                }
+
+                function onSeekEvent(e){
+                  var a = e && e.target;
+                  if (!a || a.tagName !== 'AUDIO') return;
+                  if (a !== st.active) {
+                    var info = infoFor(a);
+                    st.active = a;
+                    st.title = info.title;
+                    st.sub = info.sub;
+                    st.art = info.art;
+                  }
+                  try {
+                    st.playing = !a.paused && !a.ended;
+                    if (isFinite(a.duration) && a.duration > 0) st.dur = Math.round(a.duration * 1000);
+                  } catch (err) {}
+                  report(true);
+                }
+
+                document.addEventListener('play', onPlayEvent, true);
+                document.addEventListener('playing', onPlayEvent, true);
+                document.addEventListener('pause', onPauseEvent, true);
+                document.addEventListener('ended', onPauseEvent, true);
+                document.addEventListener('seeked', onSeekEvent, true);
+                document.addEventListener('durationchange', onMetaEvent, true);
+                document.addEventListener('loadedmetadata', onMetaEvent, true);
+
+                // Detached <audio> elements (e.g. the "new Audio()" 3-second quiz clip) are not reachable
+                // through document capture, so also wrap HTMLMediaElement.prototype.play.
+                try {
+                  var origPlay = HTMLMediaElement.prototype.play;
+                  HTMLMediaElement.prototype.play = function(){
+                    var self = this;
+                    var p = origPlay.apply(self, arguments);
+                    try {
+                      if (p && p.then && self && self.tagName === 'AUDIO') {
+                        p.then(function(){
+                          try { if (!self.paused && !self.ended) adopt(self); } catch (e) {}
+                        }, function(){});
+                      }
+                    } catch (e) {}
+                    return p;
+                  };
+                } catch (e) {}
+
+                // Low-overhead backup heartbeat (v1.0.2): state changes are normally caught by the
+                // play/playing/pause/ended/seeked events above; this 3.5s poll only covers changes that do
+                // not fire a DOM event (e.g. Chromium suspending the player on audio-focus loss)
+                // and is skipped while the page is hidden and nothing is playing. report() dedupes.
+                setInterval(function(){
+                  try {
+                    if (document.hidden && !st.playing) return;
+                    var cur = currentlyPlaying();
+                    if (cur) {
+                      if (cur !== st.active || !st.playing) {
+                        var info = infoFor(cur);
+                        st.active = cur;
+                        st.title = info.title;
+                        st.sub = info.sub;
+                        st.art = info.art;
+                      }
+                      st.playing = true;
+                      try { if (isFinite(cur.duration) && cur.duration > 0) st.dur = Math.round(cur.duration * 1000); } catch (err) {}
+                    } else {
+                      st.playing = false;
+                    }
+                    report(false);
+                  } catch (e) {}
+                }, 3500);
+
+                // Native -> page controls (called from the notification / MediaSession via MainActivity).
+                window.__rescenePlayback = {
+                  pause: function(){
+                    try {
+                      var list = document.getElementsByTagName('audio');
+                      for (var i = 0; i < list.length; i++) {
+                        try { if (!list[i].paused) list[i].pause(); } catch (e) {}
+                      }
+                      if (st.active && !st.active.paused) st.active.pause();
+                      st.playing = false;
+                      report(true);
+                    } catch (e) {}
+                  },
+                  resume: function(){
+                    try {
+                      var a = (st.active && st.active.tagName === 'AUDIO' && st.active.src) ? st.active
+                            : (document.getElementById('bgm-audio') || document.querySelector('#panel-tracks audio') || document.getElementsByTagName('audio')[0]);
+                      if (!a) { st.playing = false; report(true); return; }
+                      st.active = a;
+                      var info = infoFor(a);
+                      st.title = info.title;
+                      st.sub = info.sub;
+                      st.art = info.art;
+                      var p = a.play();
+                      if (p && p.then) {
+                        p.then(function(){ st.playing = true; report(true); },
+                               function(){ st.playing = false; report(true); });
+                      } else {
+                        st.playing = !a.paused;
+                        report(true);
+                      }
+                    } catch (e) { st.playing = false; report(true); }
+                  },
+                  stop: function(){
+                    try {
+                      var list = document.getElementsByTagName('audio');
+                      for (var i = 0; i < list.length; i++) { try { list[i].pause(); } catch (e) {} }
+                      if (st.active) { try { st.active.pause(); } catch (e) {} }
+                      st.playing = false;
+                      report(true);
+                    } catch (e) {}
+                  },
+                  seek: function(sec){
+                    try {
+                      var a = (st.active && st.active.tagName === 'AUDIO' && (st.active.currentSrc || st.active.src)) ? st.active
+                            : (currentlyPlaying() || document.getElementById('bgm-audio') || document.querySelector('#panel-tracks audio') || document.getElementsByTagName('audio')[0]);
+                      if (!a) return;
+                      var d = a.duration;
+                      var target = Number(sec);
+                      if (!isFinite(target) || target < 0) target = 0;
+                      if (isFinite(d) && d > 0 && target > d) target = d;
+                      try { a.currentTime = target; } catch (e) {}
+                      st.active = a;
+                      var info = infoFor(a);
+                      st.title = info.title;
+                      st.sub = info.sub;
+                      st.art = info.art;
+                      st.playing = !a.paused && !a.ended;
+                      report(true);
+                    } catch (e) {}
+                  }
+                };
+
+                // Initial sync on injection.
+                var first = currentlyPlaying();
+                if (first) adopt(first);
+                report(true);
+              } catch (e) {}
+            })();
+            """;
 
     private SharedPreferences prefs;
 
@@ -321,6 +440,8 @@ public class MainActivity extends Activity {
     private boolean pageLoading = false;
     private boolean refreshing = false;
     private String failedUrl = null;
+    /** v1.1.0: last main-frame URL loaded, used to reload after a renderer crash. */
+    private String currentUrl = null;
     private long lastBackAt = 0L;
 
     /** True while the page's JS observer reports a <audio> element actually playing. */
@@ -428,6 +549,9 @@ public class MainActivity extends Activity {
         if (activeSettingsRefresh != null) {
             try { activeSettingsRefresh.run(); } catch (Exception ignored) {}
         }
+        // v1.1.0: if an in-app update APK download finished, open the install screen (also resumes
+        // automatically after the user comes back from the "install unknown apps" settings page).
+        UpdateChecker.resumePendingInstall(this);
     }
 
     @Override
@@ -483,7 +607,13 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         activeSettingsRefresh = null;
         PlaybackService.setControlListener(null);
-        try { PlaybackService.release(getApplicationContext()); } catch (Exception ignored) {}
+        // v1.1.0: only tear the playback service down when the activity is really finishing.
+        // On a configuration change / process-lifetime recreation the page keeps playing and the
+        // new activity instance re-attaches its ControlListener in onCreate().
+        if (isFinishing()) {
+            try { PlaybackService.release(getApplicationContext()); } catch (Exception ignored) {}
+            try { UpdateChecker.unregisterDownloadReceiver(); } catch (Exception ignored) {}
+        }
         if (webView != null) {
             try {
                 ViewGroup parent = (ViewGroup) webView.getParent();
@@ -510,14 +640,16 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        // v1.1.0: the site, arcade and every embedded media host are HTTPS-only (audit found zero
+        // http:// resources), so block mixed content outright instead of COMPATIBILITY_MODE.
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.0.2");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.1.0");
 
         // v1.0.2 performance: GPU hardware layer, keep the renderer at important priority so it is
         // not deprioritised/backgrounded, and pre-raster offscreen tiles so scrolling does not
@@ -541,9 +673,22 @@ public class MainActivity extends Activity {
         try {
             webView.addJavascriptInterface(new AudioBridge(), "ResceneAudio");
         } catch (Exception ignored) {}
+        try {
+            webView.addJavascriptInterface(new DownloadBridge(), "ResceneDownload");
+        } catch (Exception ignored) {}
         if (BuildConfig.DEBUG) {
             try { WebView.setWebContentsDebuggingEnabled(true); } catch (Exception ignored) {}
         }
+
+        // v1.1.0: gallery "저장" (<a download>) — data:, blob: and https image links are saved to
+        // Pictures/RESCENE (MediaStore on API 29+, no permission). APKs / other files still go to
+        // the external browser like before.
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
+                handleDownload(url, userAgent, contentDisposition, mimetype);
+            }
+        });
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -555,6 +700,7 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 pageLoading = true;
                 failedUrl = null;
+                if (url != null && !url.startsWith("data:") && !url.startsWith("about:")) currentUrl = url;
                 progressBar.setVisibility(View.VISIBLE);
                 progressBar.setProgress(0);
                 updateRefreshEnabled();
@@ -605,7 +751,9 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                try { recreate(); } catch (Exception ignored) {}
+                // v1.1.0: destroy the dead WebView and rebuild a fresh one in place (same URL),
+                // instead of restarting the whole activity.
+                try { recreateWebViewAfterCrash(view); } catch (Exception ignored) {}
                 return true;
             }
         });
@@ -689,7 +837,7 @@ public class MainActivity extends Activity {
                     try { result.cancel(); } catch (Exception ignored) {}
                     return true;
                 }
-                new AlertDialog.Builder(MainActivity.this, R.style.DialogTheme)
+                new AlertDialog.Builder(MainActivity.this, dialogThemeRes())
                         .setTitle("RESCENE")
                         .setMessage(message)
                         .setPositiveButton("확인", new DialogInterface.OnClickListener() {
@@ -712,7 +860,7 @@ public class MainActivity extends Activity {
                     try { result.cancel(); } catch (Exception ignored) {}
                     return true;
                 }
-                new AlertDialog.Builder(MainActivity.this, R.style.DialogTheme)
+                new AlertDialog.Builder(MainActivity.this, dialogThemeRes())
                         .setTitle("RESCENE")
                         .setMessage(message)
                         .setPositiveButton("확인", new DialogInterface.OnClickListener() {
@@ -746,6 +894,10 @@ public class MainActivity extends Activity {
                 input.setSingleLine(false);
                 input.setMinLines(1);
                 input.setMaxLines(4);
+                // v1.1.0 dark dialog: keep typed text readable on the dark Material dialog surface.
+                boolean promptDark = AppPrefs.isDarkUi(MainActivity.this);
+                input.setTextColor(promptDark ? 0xFFF1F5FF : 0xFF1B2844);
+                input.setHintTextColor(promptDark ? 0xFFA8B7D8 : 0xFF53688F);
                 input.setText(defaultValue == null ? "" : defaultValue);
                 input.setSelection(input.getText().length());
                 FrameLayout wrap = new FrameLayout(MainActivity.this);
@@ -753,7 +905,7 @@ public class MainActivity extends Activity {
                 wrap.setPadding(pad, dp(6), pad, 0);
                 wrap.addView(input, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                new AlertDialog.Builder(MainActivity.this, R.style.DialogTheme)
+                new AlertDialog.Builder(MainActivity.this, dialogThemeRes())
                         .setTitle(message == null || message.isEmpty() ? "RESCENE" : message)
                         .setView(wrap)
                         .setPositiveButton("확인", new DialogInterface.OnClickListener() {
@@ -797,6 +949,54 @@ public class MainActivity extends Activity {
                 else hidePullIndicator();
             }
         });
+    }
+
+    // ------------------------------------------------------------------ renderer recovery (v1.1.0)
+
+    /**
+     * Called from {@link WebViewClient#onRenderProcessGone}: removes and destroys the dead WebView,
+     * then builds a fresh one in the same slot of the layout (so the pull indicator, error screen,
+     * splash, bell and fullscreen overlay stay untouched) and reloads the last URL.
+     */
+    private void recreateWebViewAfterCrash(WebView dead) {
+        if (dead == null) return;
+        String target = (currentUrl != null && !currentUrl.isEmpty()) ? currentUrl : START_URL;
+        try { if (customView != null) exitFullscreen(); } catch (Exception ignored) {}
+        try {
+            ViewGroup parent = (ViewGroup) dead.getParent();
+            if (parent != null) parent.removeView(dead);
+            dead.stopLoading();
+            dead.setWebViewClient(null);
+            dead.setWebChromeClient(null);
+            dead.setDownloadListener(null);
+            dead.destroy();
+        } catch (Exception ignored) {}
+        if (webView == dead) webView = null;
+        try {
+            PullableWebView fresh = new PullableWebView(this);
+            fresh.setId(R.id.webView);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            root.addView(fresh, 0, lp);
+            webView = fresh;
+            pageLoading = false;
+            refreshing = false;
+            audioPlaying = false;
+            webViewPaused = false;
+            failedUrl = null;
+            pullIndicator.animate().cancel();
+            pullIndicator.setVisibility(View.INVISIBLE);
+            errorView.setVisibility(View.GONE);
+            setupWebView();
+            applyTheme(darkTheme, true);
+            updateBellVisibility();
+            updateRefreshEnabled();
+            webView.loadUrl(target);
+            Toast.makeText(this, "화면을 다시 불러오고 있어요", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            // Last resort: restart the activity the old way.
+            try { recreate(); } catch (Exception ignored) {}
+        }
     }
 
     // ------------------------------------------------------------------ navigation
@@ -853,6 +1053,332 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ photo save / downloads (v1.1.0)
+
+    /**
+     * {@link DownloadListener} entry point. Gallery photos use {@code <a download>} with either a
+     * https URL (server photos: api/photos/...), a data: URL (compressed local photos) or a blob:
+     * URL. Images are saved into Pictures/RESCENE (MediaStore on API 29+ — no permission needed).
+     * APKs and other non-image files keep the old behaviour and are handed to the external browser.
+     */
+    private void handleDownload(final String url, final String userAgent,
+                                final String contentDisposition, final String mimetype) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            String lower = url.toLowerCase(Locale.US);
+            String mime = mimetype == null ? "" : mimetype.toLowerCase(Locale.US);
+            if (lower.startsWith("blob:")) {
+                fetchBlobAndSave(url, resolveDownloadName(contentDisposition, null, mime));
+                return;
+            }
+            if (lower.startsWith("data:")) {
+                handleDataUri(url, resolveDownloadName(contentDisposition, null, ""));
+                return;
+            }
+            boolean internalPhoto = lower.contains(INTERNAL_HOST) && lower.contains("/api/photos/");
+            boolean isImage = mime.startsWith("image/") || looksLikeImageUrl(lower) || internalPhoto
+                    || looksLikeImageName(contentDisposition);
+            if (!isImage) {
+                // APK / documents / unknown files: external browser handles them as before.
+                openExternal(Uri.parse(url));
+                return;
+            }
+            if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                downloadImageHttp(url, userAgent, resolveDownloadName(contentDisposition, url, mime));
+            } else {
+                toastOnUi("이 주소의 사진은 저장할 수 없어요");
+            }
+        } catch (Throwable t) {
+            toastOnUi("사진을 저장하지 못했어요");
+        }
+    }
+
+    private static boolean looksLikeImageUrl(String lowerUrl) {
+        String u = lowerUrl;
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        int h = u.indexOf('#');
+        if (h >= 0) u = u.substring(0, h);
+        return u.endsWith(".jpg") || u.endsWith(".jpeg") || u.endsWith(".png") || u.endsWith(".webp")
+                || u.endsWith(".gif") || u.endsWith(".bmp");
+    }
+
+    private static boolean looksLikeImageName(String contentDisposition) {
+        if (contentDisposition == null) return false;
+        String cd = contentDisposition.toLowerCase(Locale.US);
+        return cd.contains(".jpg") || cd.contains(".jpeg") || cd.contains(".png")
+                || cd.contains(".webp") || cd.contains(".gif") || cd.contains(".bmp");
+    }
+
+    private String resolveDownloadName(String contentDisposition, String url, String mime) {
+        String name = null;
+        try {
+            if (contentDisposition != null && !contentDisposition.isEmpty()) {
+                Matcher m = Pattern.compile("filename\\*?\\s*=\\s*(?:UTF-8''|\"?)([^\";]+)",
+                        Pattern.CASE_INSENSITIVE).matcher(contentDisposition);
+                if (m.find()) {
+                    name = Uri.decode(m.group(1));
+                }
+            }
+        } catch (Exception ignored) {}
+        if (name == null || name.trim().isEmpty()) {
+            try {
+                if (url != null && !url.startsWith("data:") && !url.startsWith("blob:")) {
+                    String path = Uri.parse(url).getLastPathSegment();
+                    if (path != null && !path.isEmpty()) name = Uri.decode(path);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (name == null) name = "";
+        name = name.replace('\\', '_').replace('/', '_')
+                .replaceAll("[\\x00-\\x1F:*?\"<>|]", "_").trim();
+        if (name.startsWith(".")) name = "_" + name.substring(1);
+        if (name.length() > 80) {
+            int dot = name.lastIndexOf('.');
+            if (dot > 0 && dot > name.length() - 8) {
+                name = name.substring(0, 80 - (name.length() - dot)) + name.substring(dot);
+            } else {
+                name = name.substring(0, 80);
+            }
+        }
+        if (name.isEmpty() || name.indexOf('.') < 0) {
+            String ext = extensionForMime(mime);
+            String base = name.isEmpty() ? defaultPhotoBaseName() : name;
+            name = base + "." + ext;
+        }
+        return name;
+    }
+
+    private static String defaultPhotoBaseName() {
+        return "RESCENE_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+    }
+
+    private static String extensionForMime(String mime) {
+        if (mime == null) return "jpg";
+        String m = mime.toLowerCase(Locale.US);
+        if (m.contains("png")) return "png";
+        if (m.contains("webp")) return "webp";
+        if (m.contains("gif")) return "gif";
+        if (m.contains("bmp")) return "bmp";
+        return "jpg";
+    }
+
+    private static String normalizeImageMime(String mime, byte[] b) {
+        if (mime != null) {
+            String m = mime.toLowerCase(Locale.US).trim();
+            if (m.startsWith("image/")) return m;
+        }
+        try {
+            if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) return "image/jpeg";
+            if (b.length >= 4 && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "image/png";
+            if (b.length >= 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "image/gif";
+            if (b.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') return "image/webp";
+        } catch (Exception ignored) {}
+        return "image/jpeg";
+    }
+
+    private static String finalizeImageName(String preferredName, String mime) {
+        String name = preferredName == null ? "" : preferredName
+                .replace('\\', '_').replace('/', '_')
+                .replaceAll("[\\x00-\\x1F:*?\"<>|]", "_").trim();
+        if (name.isEmpty()) name = defaultPhotoBaseName();
+        String ext = extensionForMime(mime);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String have = dot > 0 ? name.substring(dot + 1).toLowerCase(Locale.US) : "";
+        String outExt;
+        if ("jpg".equals(ext) && ("jpg".equals(have) || "jpeg".equals(have))) outExt = have;
+        else if (ext.equals(have)) outExt = have;
+        else outExt = ext;
+        if (base.isEmpty()) base = defaultPhotoBaseName();
+        if (base.length() > 60) base = base.substring(0, 60);
+        return base + "." + outExt;
+    }
+
+    /** Blob URLs only exist inside the page: read the blob with FileReader and hand back a data: URL. */
+    private void fetchBlobAndSave(final String blobUrl, final String name) {
+        if (webView == null) return;
+        try {
+            String js = "(function(){try{var u=" + JSONObject.quote(blobUrl) + ";"
+                    + "fetch(u).then(function(r){return r.blob();}).then(function(b){"
+                    + "var fr=new FileReader();"
+                    + "fr.onload=function(){try{window.ResceneDownload&&window.ResceneDownload.onBlobData(String(fr.result||''),"
+                    + JSONObject.quote(name == null ? "" : name) + ");}catch(e){}};"
+                    + "fr.readAsDataURL(b);}).catch(function(){});}catch(e){}})();";
+            webView.evaluateJavascript(js, null);
+        } catch (Exception e) {
+            toastOnUi("사진을 저장하지 못했어요");
+        }
+    }
+
+    /** JS bridge for the blob: → data: round trip. */
+    private class DownloadBridge {
+        @JavascriptInterface
+        public void onBlobData(final String dataUrl, final String name) {
+            if (dataUrl == null || !dataUrl.startsWith("data:")) return;
+            handleDataUri(dataUrl, name);
+        }
+    }
+
+    private void handleDataUri(final String dataUri, final String preferredName) {
+        if (dataUri == null || !dataUri.startsWith("data:")) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int comma = dataUri.indexOf(',');
+                    if (comma < 0) {
+                        toastOnUi("사진을 저장하지 못했어요");
+                        return;
+                    }
+                    String header = dataUri.substring(5, comma);
+                    String payload = dataUri.substring(comma + 1);
+                    String mime = "";
+                    String[] parts = header.split(";");
+                    if (parts.length > 0 && parts[0].contains("/")) mime = parts[0].trim();
+                    boolean base64 = header.toLowerCase(Locale.US).contains(";base64");
+                    byte[] bytes;
+                    if (base64) {
+                        bytes = Base64.decode(payload, Base64.DEFAULT);
+                    } else {
+                        bytes = Uri.decode(payload).getBytes(StandardCharsets.UTF_8);
+                    }
+                    if (bytes == null || bytes.length == 0) {
+                        toastOnUi("사진을 저장하지 못했어요");
+                        return;
+                    }
+                    String finalMime = normalizeImageMime(mime, bytes);
+                    String name = finalizeImageName(preferredName, finalMime);
+                    saveImageBytes(bytes, finalMime, name);
+                } catch (Throwable t) {
+                    toastOnUi("사진을 저장하지 못했어요");
+                }
+            }
+        }, "rescene-save-data").start();
+    }
+
+    private void downloadImageHttp(final String url, final String userAgent, final String name) {
+        String c;
+        try { c = CookieManager.getInstance().getCookie(url); } catch (Exception e) { c = null; }
+        final String cookie = c;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                InputStream in = null;
+                try {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(HttpFetcher.DEFAULT_TIMEOUT_MS);
+                    conn.setReadTimeout(HttpFetcher.DEFAULT_TIMEOUT_MS);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty())
+                            ? userAgent : "Mozilla/5.0 (Linux; Android) RESCENE-App/1.1.0");
+                    conn.setRequestProperty("Accept", "image/*,*/*;q=0.8");
+                    conn.setRequestProperty("Accept-Encoding", "gzip");
+                    if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+                    in = HttpFetcher.maybeGunzip(conn.getInputStream(), conn.getContentEncoding());
+                    byte[] bytes = HttpFetcher.readAll(in, 30 * 1024 * 1024);
+                    if (bytes.length == 0) throw new IOException("empty");
+                    String ct = conn.getContentType();
+                    String mime = normalizeImageMime(ct == null ? "" : ct.split(";")[0].trim(), bytes);
+                    saveImageBytes(bytes, mime, finalizeImageName(name, mime));
+                } catch (Throwable t) {
+                    toastOnUi("사진을 저장하지 못했어요");
+                } finally {
+                    if (in != null) try { in.close(); } catch (IOException ignored) {}
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }, "rescene-save-http").start();
+    }
+
+    /** Runs on a background thread; writes the bytes into the phone gallery and shows a toast. */
+    private void saveImageBytes(byte[] bytes, String mime, String fileName) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+                v.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/RESCENE");
+                v.put(MediaStore.Images.Media.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new IOException("MediaStore insert failed");
+                OutputStream os = null;
+                try {
+                    os = getContentResolver().openOutputStream(uri);
+                    if (os == null) throw new IOException("openOutputStream failed");
+                    os.write(bytes);
+                    os.flush();
+                } catch (Exception e) {
+                    try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                    throw e;
+                } finally {
+                    if (os != null) try { os.close(); } catch (IOException ignored) {}
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                getContentResolver().update(uri, done, null, null);
+                toastOnUi("갤러리에 저장됐어요!");
+                return;
+            }
+            // API 24~28: public Pictures/RESCENE when WRITE_EXTERNAL_STORAGE is granted,
+            // otherwise the app's own Pictures folder (no permission needed, always safe).
+            File dir;
+            boolean inGallery = false;
+            if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "RESCENE");
+                inGallery = true;
+            } else {
+                File base = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                if (base == null) base = getFilesDir();
+                dir = new File(base, "RESCENE");
+            }
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdirs failed");
+            File outFile = new File(dir, fileName);
+            int suffix = 1;
+            while (outFile.exists() && suffix <= 50) {
+                int dot = fileName.lastIndexOf('.');
+                String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+                String ext = dot > 0 ? fileName.substring(dot) : "";
+                outFile = new File(dir, stem + "_" + suffix + ext);
+                suffix++;
+            }
+            FileOutputStream fos = null;
+            try {
+                fos = new FileOutputStream(outFile);
+                fos.write(bytes);
+                fos.flush();
+            } finally {
+                if (fos != null) try { fos.close(); } catch (IOException ignored) {}
+            }
+            if (inGallery) {
+                try {
+                    MediaScannerConnection.scanFile(getApplicationContext(),
+                            new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
+                } catch (Exception ignored) {}
+                toastOnUi("갤러리에 저장됐어요!");
+            } else {
+                toastOnUi("사진을 앱 저장공간에 저장했어요");
+            }
+        } catch (Throwable t) {
+            toastOnUi("사진을 저장하지 못했어요");
+        }
+    }
+
+    private void toastOnUi(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!isFinishing()) Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ refresh / error / splash
 
     private void startRefresh() {
@@ -876,6 +1402,7 @@ public class MainActivity extends Activity {
 
     private void hidePullIndicator() {
         if (pullIndicator.getVisibility() != View.VISIBLE) return;
+        pullIndicator.animate().cancel();
         pullIndicator.animate()
                 .translationY(-dp(60))
                 .alpha(0f)
@@ -891,10 +1418,25 @@ public class MainActivity extends Activity {
                 .start();
     }
 
+    /** v1.1.0: forces the pull-to-refresh pill hidden at once (used on error/stop states). */
+    private void forceHidePullIndicator() {
+        try {
+            pullIndicator.animate().cancel();
+            pullIndicator.setVisibility(View.INVISIBLE);
+            pullSpin.setVisibility(View.GONE);
+            pullArrow.setVisibility(View.VISIBLE);
+            pullIndicator.setAlpha(1f);
+            pullIndicator.setTranslationY(0f);
+        } catch (Exception ignored) {}
+    }
+
     private void showError(String url, int code) {
         failedUrl = url;
         pageLoading = false;
         refreshing = false;
+        // v1.1.0 fix: the pull-to-refresh spinner used to stay stuck forever when the reload failed.
+        hidePullIndicator();
+        forceHidePullIndicator();
         progressBar.setVisibility(View.GONE);
         hideSplash();
         errorView.setVisibility(View.VISIBLE);
@@ -971,6 +1513,7 @@ public class MainActivity extends Activity {
         btnRetry.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
                 String target = failedUrl != null ? failedUrl : START_URL;
                 hideError();
                 progressBar.setVisibility(View.VISIBLE);
@@ -1019,6 +1562,7 @@ public class MainActivity extends Activity {
                     case MotionEvent.ACTION_CANCEL:
                         bellHandle.animate().alpha(0.62f).setDuration(140).start();
                         if (!moved && e.getActionMasked() == MotionEvent.ACTION_UP) {
+                            haptic(bellHandle, HapticFeedbackConstants.KEYBOARD_TAP);
                             showNotificationSettings();
                         } else if (moved) {
                             prefs.edit().putInt(AppPrefs.KEY_BELL_Y, lp.topMargin).apply();
@@ -1051,21 +1595,24 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ background audio (v1.0.1)
 
-    /** JS bridge: the injected observer reports <audio> play/pause state + track title. */
+    /** JS bridge: the injected observer reports <audio> state, track, position, duration + art. */
     private class AudioBridge {
         @JavascriptInterface
-        public void onState(final boolean playing, final String title, final String sub) {
+        public void onState(final boolean playing, final String title, final String sub,
+                            final double positionMs, final double durationMs, final String artUrl) {
             handler.post(new Runnable() {
                 @Override
                 public void run() {
                     if (webView == null) return;
                     audioPlaying = playing;
+                    long pos = (long) Math.max(0d, positionMs);
+                    long dur = (long) Math.max(0d, durationMs);
                     if (!bgPlaybackEnabled()) {
                         // Toggle OFF: keep the notification out of the way; audio still plays in foreground.
                         if (playing) PlaybackService.release(MainActivity.this);
                         return;
                     }
-                    PlaybackService.sendState(MainActivity.this, playing, title, sub);
+                    PlaybackService.sendState(MainActivity.this, playing, title, sub, pos, dur, artUrl);
                 }
             });
         }
@@ -1079,9 +1626,9 @@ public class MainActivity extends Activity {
         try { view.evaluateJavascript(AUDIO_OBSERVER_JS, null); } catch (Exception ignored) {}
     }
 
-    /** Notification buttons → page controls (window.__rescenePlayback.pause/resume/stop). */
+    /** Notification / MediaSession buttons → page controls (pause/resume/stop/seek). */
     private void runPlaybackControl(String command) {
-        if (webView == null) return;
+        if (webView == null || command == null) return;
         String js;
         if (PlaybackService.CTRL_PAUSE.equals(command)) {
             js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.pause();}catch(e){}})();";
@@ -1089,6 +1636,11 @@ public class MainActivity extends Activity {
             js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.resume();}catch(e){}})();";
         } else if (PlaybackService.CTRL_STOP.equals(command)) {
             js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.stop();}catch(e){}})();";
+        } else if (command.startsWith(PlaybackLogic.CTRL_SEEK_PREFIX)) {
+            long posMs = PlaybackLogic.parseSeekCommand(command);
+            if (posMs < 0L) return;
+            js = "(function(){try{window.__rescenePlayback&&window.__rescenePlayback.seek("
+                    + PlaybackLogic.seekSeconds(posMs) + ");}catch(e){}})();";
         } else {
             return;
         }
@@ -1177,6 +1729,7 @@ public class MainActivity extends Activity {
 
     private void showNotificationSettings() {
         View content = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
+        applyDialogPalette(content);
         final Switch swSchedule = content.findViewById(R.id.swSchedule);
         final Switch swUpdates = content.findViewById(R.id.swUpdates);
         final Switch swBgPlayback = content.findViewById(R.id.swBgPlayback);
@@ -1213,7 +1766,7 @@ public class MainActivity extends Activity {
         };
         activeSettingsRefresh = refresh;
 
-        final AlertDialog dialog = new AlertDialog.Builder(this, R.style.DialogTheme)
+        final AlertDialog dialog = new AlertDialog.Builder(this, dialogThemeRes())
                 .setTitle("🔔 알림 설정")
                 .setView(content)
                 .setPositiveButton("닫기", null)
@@ -1226,6 +1779,7 @@ public class MainActivity extends Activity {
 
         swSchedule.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                haptic(buttonView, HapticFeedbackConstants.KEYBOARD_TAP);
                 prefs.edit().putBoolean(AppPrefs.KEY_SCHEDULE_ENABLED, isChecked).apply();
                 ScheduleAlarmScheduler.sync(MainActivity.this);
                 if (isChecked) {
@@ -1238,6 +1792,7 @@ public class MainActivity extends Activity {
         });
         swUpdates.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                haptic(buttonView, HapticFeedbackConstants.KEYBOARD_TAP);
                 prefs.edit().putBoolean(AppPrefs.KEY_UPDATES_ENABLED, isChecked).apply();
                 ScheduleAlarmScheduler.sync(MainActivity.this);
                 if (isChecked) {
@@ -1250,6 +1805,7 @@ public class MainActivity extends Activity {
         });
         swBgPlayback.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                haptic(buttonView, HapticFeedbackConstants.KEYBOARD_TAP);
                 prefs.edit().putBoolean(AppPrefs.KEY_BG_PLAYBACK, isChecked).apply();
                 if (!isChecked) {
                     // Keep the current foreground music playing, only remove the background service/notification.
@@ -1266,11 +1822,15 @@ public class MainActivity extends Activity {
             }
         });
         txtPerm.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { ensureNotifPermission(); }
+            @Override public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
+                ensureNotifPermission();
+            }
         });
         btnTestAlarm.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
                 if (!NotificationHelper.areNotificationsEnabled(MainActivity.this)) {
                     ensureNotifPermission();
                     return;
@@ -1297,6 +1857,7 @@ public class MainActivity extends Activity {
         btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
                 dialog.dismiss();
                 Toast.makeText(MainActivity.this, "업데이트 확인 중…", Toast.LENGTH_SHORT).show();
                 UpdateChecker.checkManual(MainActivity.this);
@@ -1458,6 +2019,76 @@ public class MainActivity extends Activity {
         } else {
             window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
         }
+    }
+
+    // ------------------------------------------------------------------ dialogs: dark mode + haptics (v1.1.0)
+
+    private void haptic(View v, int kind) {
+        try {
+            if (v != null) v.performHapticFeedback(kind);
+        } catch (Exception ignored) {}
+    }
+
+    /** Dialog is dark when the site is dark OR the device is in system dark mode. */
+    private boolean dialogDark() {
+        if (darkTheme) return true;
+        boolean night = false;
+        try {
+            night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+        } catch (Exception ignored) {}
+        return night;
+    }
+
+    private int dialogThemeRes() {
+        return dialogDark() ? R.style.DialogThemeDark : R.style.DialogTheme;
+    }
+
+    private Drawable dialogButtonBg(boolean dark) {
+        GradientDrawable fill = new GradientDrawable();
+        fill.setShape(GradientDrawable.RECTANGLE);
+        fill.setCornerRadius(dp(14));
+        fill.setColor(dark ? 0xFF1B2A48 : 0xFFE6F0FF);
+        fill.setStroke(Math.max(1, dp(1)), dark ? 0x40BFD2FF : 0x333D6CB9);
+        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x55BFD2FF : 0x333D6CB9), fill, null);
+    }
+
+    /** Re-colours the inflated dialog_settings layout for the dark dialog (v1.1.0). */
+    private void applyDialogPalette(View rootView) {
+        if (rootView == null || !dialogDark()) return;
+        tintDialogView(rootView);
+    }
+
+    private void tintDialogView(View v) {
+        if (v == null) return;
+        final int ink = 0xFF1B2844, inkSoft = 0xFF53688F, accentDeep = 0xFF244A8C, accent = 0xFF3D6CB9;
+        final int inkDark = 0xFFF1F5FF, inkSoftDark = 0xFFA8B7D8, accentDeepDark = 0xFFB8CEFF, accentDark = 0xFF7AA7FF;
+        try {
+            if (v instanceof Switch) {
+                Switch sw = (Switch) v;
+                sw.setThumbTintList(ColorStateList.valueOf(accentDark));
+                sw.setTrackTintList(ColorStateList.valueOf(0x661B2A48));
+            } else if (v instanceof TextView) {
+                TextView tv = (TextView) v;
+                int c = tv.getCurrentTextColor();
+                if (c == ink) tv.setTextColor(inkDark);
+                else if (c == inkSoft) tv.setTextColor(inkSoftDark);
+                else if (c == accentDeep) tv.setTextColor(accentDeepDark);
+                else if (c == accent) tv.setTextColor(accentDark);
+            }
+            if (v.getId() == R.id.txtPermState || v.getId() == R.id.btnTestAlarm
+                    || v.getId() == R.id.btnCheckUpdate) {
+                v.setBackground(dialogButtonBg(true));
+            }
+            if (v.getBackground() instanceof ColorDrawable) {
+                ColorDrawable cd = (ColorDrawable) v.getBackground();
+                if (cd.getColor() == 0x1A3D6CB9) v.setBackgroundColor(0x33BFD2FF);
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) tintDialogView(g.getChildAt(i));
+            }
+        } catch (Exception ignored) {}
     }
 
     // ------------------------------------------------------------------ helpers

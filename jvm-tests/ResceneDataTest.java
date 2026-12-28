@@ -1,13 +1,19 @@
+import com.yejun.rescene.HttpFetcher;
 import com.yejun.rescene.MiniJson;
+import com.yejun.rescene.PlaybackLogic;
 import com.yejun.rescene.ReleaseLogic;
 import com.yejun.rescene.ResceneData;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Plain-JVM unit tests for the pure-Java logic (no JUnit / Android dependencies).
@@ -176,6 +182,68 @@ public class ResceneDataTest {
         System.out.println("[7] KST date key");
         eq("2026-12-29", ResceneData.dateKeyKst(Instant.parse("2026-12-28T15:00:00Z").toEpochMilli()), "15:00Z = next day 00:00 KST");
         eq("2026-12-28", ResceneData.dateKeyKst(Instant.parse("2026-12-28T14:59:59Z").toEpochMilli()), "14:59:59Z = 23:59:59 KST same day");
+
+        System.out.println("[8] HttpFetcher gzip decoding + UA/timeouts (v1.1.0)");
+        StringBuilder plainBuilder = new StringBuilder();
+        for (int i = 0; i < 80; i++) plainBuilder.append("RESCENE gzip 테스트 — 540KB HTML 대신 120KB. ");
+        byte[] plain = plainBuilder.toString().getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream gzBuf = new ByteArrayOutputStream();
+        GZIPOutputStream gz = new GZIPOutputStream(gzBuf);
+        gz.write(plain);
+        gz.finish();
+        gz.close();
+        byte[] gzBytes = gzBuf.toByteArray();
+        check(gzBytes.length < plain.length, "gzip output smaller than plain");
+        InputStream dec = HttpFetcher.maybeGunzip(new ByteArrayInputStream(gzBytes), "gzip");
+        eq(new String(plain, StandardCharsets.UTF_8),
+                new String(HttpFetcher.readAll(dec, 0), StandardCharsets.UTF_8), "Content-Encoding: gzip decoded");
+        dec.close();
+        InputStream pass = HttpFetcher.maybeGunzip(new ByteArrayInputStream(plain), null);
+        eq(new String(plain, StandardCharsets.UTF_8),
+                new String(HttpFetcher.readAll(pass, 0), StandardCharsets.UTF_8), "null Content-Encoding passes through");
+        InputStream upper = HttpFetcher.maybeGunzip(new ByteArrayInputStream(gzBytes), "GZIP");
+        eq(new String(plain, StandardCharsets.UTF_8),
+                new String(HttpFetcher.readAll(upper, 0), StandardCharsets.UTF_8), "Content-Encoding is case-insensitive");
+        InputStream combo = HttpFetcher.maybeGunzip(new ByteArrayInputStream(gzBytes), "gzip, br");
+        eq(new String(plain, StandardCharsets.UTF_8),
+                new String(HttpFetcher.readAll(combo, 0), StandardCharsets.UTF_8), "multi-value Content-Encoding containing gzip");
+        boolean tooLarge = false;
+        try {
+            HttpFetcher.readAll(new ByteArrayInputStream(new byte[100]), 10);
+        } catch (java.io.IOException e) {
+            tooLarge = true;
+        }
+        check(tooLarge, "readAll rejects responses over maxBytes");
+        check(HttpFetcher.UA.contains("RESCENE-App/1.1.0"), "User-Agent reports RESCENE-App/1.1.0");
+        eq(10000, HttpFetcher.DEFAULT_TIMEOUT_MS, "default timeout is 10s");
+
+        System.out.println("[9] PlaybackLogic — MediaSession helpers (v1.1.0)");
+        eq(0L, PlaybackLogic.clampPosition(-5L, 1000L), "negative position clamped to 0");
+        eq(1000L, PlaybackLogic.clampPosition(5000L, 1000L), "position clamped to duration");
+        eq(2500L, PlaybackLogic.clampPosition(2500L, 0L), "unknown duration keeps position");
+        eq(0L, PlaybackLogic.clampPosition(-1L, -1L), "negative position + unknown duration -> 0");
+        eq(1.0f, PlaybackLogic.speedFor(true), "playing speed is 1.0");
+        eq(0.0f, PlaybackLogic.speedFor(false), "paused speed is 0.0");
+        eq("PLAYING", PlaybackLogic.stateName(true), "state name PLAYING");
+        eq("PAUSED", PlaybackLogic.stateName(false), "state name PAUSED");
+        eq("seek:1234", PlaybackLogic.seekCommand(1234L), "seek command format");
+        eq(1234L, PlaybackLogic.parseSeekCommand("seek:1234"), "seek command round trip");
+        eq(-1L, PlaybackLogic.parseSeekCommand("pause"), "non-seek command -> -1");
+        eq(-1L, PlaybackLogic.parseSeekCommand("seek:abc"), "invalid seek -> -1");
+        eq(0L, PlaybackLogic.parseSeekCommand("seek:-50"), "negative seek clamped to 0");
+        eq("12.345", PlaybackLogic.seekSeconds(12345L), "seek seconds: 3 decimals with a dot");
+        eq("0.000", PlaybackLogic.seekSeconds(-1L), "negative seek seconds -> 0.000");
+        eq(PlaybackLogic.metadataKey("With", "《PULSE》", 30000, "a"),
+                PlaybackLogic.metadataKey("With", "《PULSE》", 30000, "a"), "metadata key stable");
+        check(!PlaybackLogic.metadataKey("With", "", 30000, "a")
+                        .equals(PlaybackLogic.metadataKey("With", "", 30000, "b")),
+                "metadata key changes with art");
+        check(PlaybackLogic.stateKey(true, "With", "PULSE", 30000, 1000)
+                        .equals(PlaybackLogic.stateKey(true, "With", "PULSE", 30000, 9000)),
+                "playing state key ignores position (dedupe)");
+        check(!PlaybackLogic.stateKey(false, "With", "PULSE", 30000, 1000)
+                        .equals(PlaybackLogic.stateKey(false, "With", "PULSE", 30000, 2000)),
+                "paused state key includes position");
 
         System.out.println();
         System.out.println("RESULT: " + passed + " passed, " + failed + " failed");

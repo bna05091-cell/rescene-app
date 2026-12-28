@@ -2,6 +2,7 @@ package com.yejun.rescene;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 
 /** Central SharedPreferences keys for the RESCENE app. */
 public final class AppPrefs {
@@ -21,9 +22,44 @@ public final class AppPrefs {
     /** v1.0.1: keep site audio (bgm.mp3 / track previews) playing in the background (default ON). */
     public static final String KEY_BG_PLAYBACK = "bg_playback_enabled";
 
+    /** v1.1.0: background update check attempt/status ("ok" / "offline" / "error"). */
+    public static final String KEY_LAST_UPDATE_ATTEMPT = "last_update_attempt";
+    public static final String KEY_LAST_UPDATE_STATUS = "last_update_status";
+
+    /** v1.1.0: in-app APK download (DownloadManager) + pending install hand-off. */
+    public static final String KEY_PENDING_DOWNLOAD_ID = "pending_update_download_id";
+    public static final String KEY_PENDING_DOWNLOAD_PATH = "pending_update_download_path";
+    public static final String KEY_PENDING_APK_INSTALL = "pending_apk_install_path";
+
     private AppPrefs() {}
 
     public static SharedPreferences get(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    /** Device is in system dark mode. */
+    public static boolean isSystemNight(Context ctx) {
+        try {
+            int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return mode == Configuration.UI_MODE_NIGHT_YES;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Dialog theme follows the site theme the page last reported AND the device dark mode
+     * (v1.1.0 dark-mode dialogs): either one being dark shows the dark dialog style.
+     */
+    public static boolean isDarkUi(Context ctx) {
+        boolean siteDark = false;
+        try {
+            siteDark = get(ctx).getBoolean(KEY_DARK, false);
+        } catch (Exception ignored) {}
+        return siteDark || isSystemNight(ctx);
+    }
+
+    public static int dialogThemeRes(Context ctx) {
+        return isDarkUi(ctx) ? R.style.DialogThemeDark : R.style.DialogTheme;
     }
 }

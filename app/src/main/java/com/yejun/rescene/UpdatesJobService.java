@@ -7,6 +7,11 @@ import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
+import android.os.Build;
 
 import java.util.Collections;
 import java.util.List;
@@ -88,15 +93,62 @@ public class UpdatesJobService extends JobService {
         } catch (Exception ignored) {}
     }
 
+    /** v1.1.0: true when a network with internet capability is active (never throws). */
+    static boolean isNetworkAvailable(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true; // unknown: let the request itself decide
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network n = cm.getActiveNetwork();
+                if (n == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            @SuppressWarnings("deprecation") NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** Records the outcome of the last attempt without ever throwing (prefs may be unavailable). */
+    private static void safeStatus(SharedPreferences sp, String status) {
+        try {
+            sp.edit().putString(AppPrefs.KEY_LAST_UPDATE_STATUS, status).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void runCheck(Context ctx) {
         SharedPreferences sp = AppPrefs.get(ctx);
         if (!sp.getBoolean(AppPrefs.KEY_UPDATES_ENABLED, true)) return;
+        try {
+            sp.edit().putLong(AppPrefs.KEY_LAST_UPDATE_ATTEMPT, System.currentTimeMillis()).apply();
+        } catch (Throwable ignored) {
+        }
+
+        // v1.1.0: offline -> quietly return without touching snapshots or the last successful check.
+        if (!isNetworkAvailable(ctx)) {
+            safeStatus(sp, "offline");
+            return;
+        }
 
         // 1) Official schedule (FIXED_EVENTS / RECURRING_EVENTS) from the homepage HTML
-        String html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL, 10000, 10000, "text/html");
-        if (html == null || !html.contains("FIXED_EVENTS")) return; // offline / maintenance page
+        String html = null;
+        try {
+            html = HttpFetcher.getOrNull(HttpFetcher.SITE_URL,
+                    HttpFetcher.DEFAULT_TIMEOUT_MS, HttpFetcher.DEFAULT_TIMEOUT_MS, "text/html");
+        } catch (Throwable ignored) {
+        }
+        if (html == null || !html.contains("FIXED_EVENTS")) { // offline / timeout / maintenance page
+            safeStatus(sp, "error");
+            return;
+        }
         ResceneData.EventsData cur = ResceneData.parseEvents(html);
-        if (cur == null) return;
+        if (cur == null) {
+            safeStatus(sp, "error");
+            return;
+        }
         String oldEvents = sp.getString(AppPrefs.KEY_SNAP_EVENTS, null);
         String newEventsSnap = ResceneData.encodeEventSnapshot(cur);
         List<String> newEvents = oldEvents == null
@@ -104,7 +156,12 @@ public class UpdatesJobService extends JobService {
                 : ResceneData.diffEvents(oldEvents, cur);
 
         // 2) Public notices from /api/load (only when the endpoint responds 200 JSON)
-        String loadJson = HttpFetcher.getOrNull(HttpFetcher.LOAD_API, 10000, 10000, "application/json");
+        String loadJson = null;
+        try {
+            loadJson = HttpFetcher.getOrNull(HttpFetcher.LOAD_API,
+                    HttpFetcher.DEFAULT_TIMEOUT_MS, HttpFetcher.DEFAULT_TIMEOUT_MS, "application/json");
+        } catch (Throwable ignored) {
+        }
         List<ResceneData.Notice> allNotices = loadJson == null ? null : ResceneData.parseNotices(loadJson);
         String oldNotices = sp.getString(AppPrefs.KEY_SNAP_NOTICES, null);
         List<ResceneData.Notice> newNotices = (allNotices == null || oldNotices == null)
@@ -116,6 +173,7 @@ public class UpdatesJobService extends JobService {
         ed.putString(AppPrefs.KEY_SNAP_EVENTS, newEventsSnap);
         if (allNotices != null) ed.putString(AppPrefs.KEY_SNAP_NOTICES, ResceneData.encodeNoticeIds(allNotices));
         ed.putLong(AppPrefs.KEY_LAST_UPDATE_CHECK, System.currentTimeMillis());
+        ed.putString(AppPrefs.KEY_LAST_UPDATE_STATUS, "ok");
         ed.apply();
 
         if (newEvents.isEmpty() && newNotices.isEmpty()) return;
