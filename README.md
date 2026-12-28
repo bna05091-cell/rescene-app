@@ -3,7 +3,7 @@
 `https://ji1313.pythonanywhere.com/` (RESCENE · PULSE 리센느 팬 아카이브)를 전용 앱처럼 열어 주는 안드로이드 WebView 앱입니다. 브라우저 주소창 없이 사이트가 화면을 꽉 채우고, 사이트의 라이트/다크 테마에 맞춰 상태바 색까지 자동으로 바뀝니다.
 
 - **패키지명**: `com.yejun.rescene`
-- **버전**: `versionCode 2` · `versionName "1.0.1"`
+- **버전**: `versionCode 3` · `versionName "1.0.2"`
 - **앱 이름 / 아이콘**: `RESCENE` · 커스텀 날개 로고 (어댑티브 아이콘 포함)
 - **최소 사양**: Android 7.0 (API 24) 이상 · `compileSdk / targetSdk 34`
 - **외부 라이브러리 없음**: 순수 Android framework (WebView, Notification, AlarmManager, JobScheduler, HttpURLConnection)
@@ -26,11 +26,12 @@
 | **알림 채널** | `rescene_schedule`(오늘의 일정 알림) · `rescene_updates`(새 공지 · 새 일정 소식), Android 13+ 첫 실행 시 알림 권한 요청. 알림을 탭하면 앱이 열리며 사이트로 이동. |
 | **미니 벨 버튼** | 화면 오른쪽 가장자리의 반투명 벨 핸들(세로 드래그 가능, 위치 저장). 탭하면 **알림 설정** 다이얼로그: 오늘 일정 알림 ON/OFF, 새 소식 알림 ON/OFF, **🎧 백그라운드 재생 ON/OFF**, 권한 상태, `🔔 테스트 알림`, `🔄 업데이트 확인`, 다음 알림·마지막 확인 시각 표시. |
 | **백그라운드 재생 (v1.0.1)** | 화면을 꺼도 배경음악(`bgm.mp3`)·트랙 미리듣기가 끊기지 않고 계속 재생됩니다. 재생 중에는 Foreground Service(`PlaybackService`, `foregroundServiceType="mediaPlayback"`) + `PARTIAL_WAKE_LOCK`이 유지되고, 소리·진동 없는 상단바 알림(`rescene_playback`, 중요도 LOW)에 **곡 제목 · 일시정지/재생 · 앱 열기 · 종료** 버튼이 표시됩니다. 페이지에 주입한 경량 JS 관찰자가 `<audio>` 상태를 `ResceneAudio` 브리지로 전달하고, 알림 버튼은 `window.__rescenePlayback.pause()/resume()/stop()`으로 사이트 오디오를 제어합니다. 전화·다른 앱 재생 시에는 자동 일시정지/재개(WebView 자체 오디오 포커스 처리 + 알림 ▶ 시 포커스 회수). ※ 유튜브 임베드 영상은 유튜브 정책상 백그라운드 재생이 제한될 수 있습니다. |
-| **업데이트 확인 팝업** | 앱 시작 2.5초 뒤 GitHub Releases(`bna05091-cell/rescene-app`) 최신 릴리스를 조용히 확인. 새 버전이면 `✨ 새 버전이 나왔어요! (v1.0.1)` 팝업(변경 내역 400자 + `나중에` / `업데이트`). `나중에`를 누른 버전은 건너뛰고, 저장소가 없거나 오프라인이면 조용히 무시. `업데이트`는 APK 다운로드 URL을 시스템 브라우저로 엽니다. |
+| **성능 최적화 (v1.0.2)** | WebView를 GPU 하드웨어 레이어(`LAYER_TYPE_HARDWARE`)로 합성하고, 렌더러 우선순위를 `RENDERER_PRIORITY_IMPORTANT`(Android 8.0+)로 유지하며, 오프스크린 프리래스터(`setOffscreenPreRaster(true)`, Android 6.0+)를 켜 스크롤 끊김을 줄였습니다. 주입된 JS 오디오 관찰자의 백업 폴링은 1초 → 3.5초로 완화(페이지가 숨겨져 있고 재생 중이 아닐 때는 생략)했고, 재생 감지는 기존 이벤트 기반이 담당합니다. UI·기능·알림·백그라운드 재생은 v1.0.1과 동일합니다. |
+| **업데이트 확인 팝업** | 앱 시작 2.5초 뒤 GitHub Releases(`bna05091-cell/rescene-app`) 최신 릴리스를 조용히 확인. 새 버전이면 `✨ 새 버전이 나왔어요! (v1.0.2)` 팝업(변경 내역 400자 + `나중에` / `업데이트`). `나중에`를 누른 버전은 건너뛰고, 저장소가 없거나 오프라인이면 조용히 무시. `업데이트`는 APK 다운로드 URL을 시스템 브라우저로 엽니다. |
 
 ## 📲 설치 방법
 
-1. `RESCENE-App-v1.0.1.apk`를 폰으로 다운로드합니다.
+1. `RESCENE-App-v1.0.2.apk`를 폰으로 다운로드합니다.
 2. 파일을 탭 → **출처를 알 수 없는 앱 허용** → **설치**.
 3. 홈 화면의 **RESCENE** 아이콘을 엽니다.
 4. 첫 실행 때 뜨는 알림 권한을 허용하면 매일 아침 일정 알림과 새 소식 알림을 받을 수 있습니다.
@@ -51,6 +52,7 @@ GRADLE_USER_HOME=/workspace/.tmp/gradle-home \
 
 - `ReleaseLogic.java` — `isNewerVersion(current, latest)` semver 숫자 비교, `parseLatestRelease(json)` 파싱
 - `PlaybackService.java` — v1.0.1 백그라운드 재생 Foreground Service(미디어 알림, `PARTIAL_WAKE_LOCK`, 가드된 `AudioFocusRequest`)
+- `MainActivity.java` — v1.0.2 성능 최적화(하드웨어 레이어·렌더러 우선순위·프리래스터·3.5초 저부하 폴링)
 - `ResceneData.java` — `FIXED_EVENTS` / `RECURRING_EVENTS` 추출, 오늘 일정, 스냅샷 해시·diff, `/api/load` 공지 diff, 알림 문구 포맷
 - `MiniJson.java` — 의존성 없는 초소형 JSON 파서
 - `tools/generate_icons.py` — 날개 로고에서 런처·어댑티브·상태바 아이콘 생성

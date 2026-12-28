@@ -57,13 +57,19 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.0.1).
+ * RESCENE — 리센느 팬 아카이브 전용 Android WebView 앱 (v1.0.2).
  *
  * WebView chrome is completely hidden: the site fills the screen with a clean, theme-matched
  * status bar. Includes pull-to-refresh, offline retry screen, external links to browser/apps,
  * file upload for the admin gallery, JS dialog support, HTML5 fullscreen, self-hosted
  * notifications (daily schedule + new events/notices), a GitHub-release update checker and
  * (v1.0.1) background audio playback via {@link PlaybackService}.
+ *
+ * <p>v1.0.2 performance: the WebView is explicitly put on a hardware layer, its renderer is kept
+ * at {@code RENDERER_PRIORITY_IMPORTANT}, offscreen pre-rastering is enabled for smoother
+ * scrolling, and the injected audio observer's backup polling was relaxed from 1s to 3.5s (and is
+ * skipped while the page is hidden and nothing is playing). UI, features, notifications and
+ * background playback are unchanged.</p>
  *
  * <p>v1.0.1 background audio: the WebView is no longer paused in {@link #onPause()} while the
  * page is playing audio, an injected JS observer ({@code AUDIO_OBSERVER_JS}) mirrors the
@@ -203,10 +209,13 @@ public class MainActivity extends Activity {
                     + "      };\n"
                     + "    } catch (e) {}\n"
                     + "\n"
-                    + "    // Heartbeat: catches state changes that do not fire a DOM event (e.g. Chromium suspending\n"
-                    + "    // the player on audio-focus loss) and keeps the native notification in sync.\n"
+                    + "    // Low-overhead backup heartbeat (v1.0.2): state changes are normally caught by the\n"
+                    + "    // play/playing/pause/ended events above; this 3.5s poll only covers changes that do\n"
+                    + "    // not fire a DOM event (e.g. Chromium suspending the player on audio-focus loss)\n"
+                    + "    // and is skipped while the page is hidden and nothing is playing.\n"
                     + "    setInterval(function(){\n"
                     + "      try {\n"
+                    + "        if (document.hidden && !st.playing) return;\n"
                     + "        var cur = currentlyPlaying();\n"
                     + "        if (cur) {\n"
                     + "          if (cur !== st.active || !st.playing) {\n"
@@ -221,7 +230,7 @@ public class MainActivity extends Activity {
                     + "        }\n"
                     + "        report(false);\n"
                     + "      } catch (e) {}\n"
-                    + "    }, 1000);\n"
+                    + "    }, 3500);\n"
                     + "\n"
                     + "    // Native -> page controls (called from the notification via MainActivity.evaluateJavascript).\n"
                     + "    window.__rescenePlayback = {\n"
@@ -508,7 +517,21 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.0.1");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.0.2");
+
+        // v1.0.2 performance: GPU hardware layer, keep the renderer at important priority so it is
+        // not deprioritised/backgrounded, and pre-raster offscreen tiles so scrolling does not
+        // show blank or choppy patches. (cacheMode LOAD_DEFAULT and OVER_SCROLL_NEVER were already
+        // set above / below and stay as they were.)
+        try { webView.setLayerType(View.LAYER_TYPE_HARDWARE, null); } catch (Exception ignored) {}
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } catch (Exception ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            try { s.setOffscreenPreRaster(true); } catch (Exception ignored) {}
+        }
 
         webView.setBackgroundColor(darkTheme ? COLOR_GROUND_DARK : COLOR_GROUND_LIGHT);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
