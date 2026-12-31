@@ -1,5 +1,7 @@
 import com.yejun.rescene.HttpFetcher;
 import com.yejun.rescene.MiniJson;
+import com.yejun.rescene.OfflineLogic;
+import com.yejun.rescene.OfflinePageStore;
 import com.yejun.rescene.PlaybackLogic;
 import com.yejun.rescene.ReleaseLogic;
 import com.yejun.rescene.ResceneData;
@@ -7,6 +9,7 @@ import com.yejun.rescene.WidgetData;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -215,7 +218,7 @@ public class ResceneDataTest {
             tooLarge = true;
         }
         check(tooLarge, "readAll rejects responses over maxBytes");
-        check(HttpFetcher.UA.contains("RESCENE-App/1.2.0"), "User-Agent reports RESCENE-App/1.2.0");
+        check(HttpFetcher.UA.contains("RESCENE-App/1.2.1"), "User-Agent reports RESCENE-App/1.2.1");
         eq(10000, HttpFetcher.DEFAULT_TIMEOUT_MS, "default timeout is 10s");
 
         System.out.println("[9] PlaybackLogic — MediaSession helpers (v1.1.0)");
@@ -304,6 +307,55 @@ public class ResceneDataTest {
         WidgetData.Model rollover = WidgetData.buildModel(snapItems, nowMs, nowMs + 2 * 86400000L);
         eq("D-1", rollover.rows.get(0).dday, "stale cache recomputes D-day from dateKey (01/02 -> D-1 on 01/01)");
         eq("12/31 12:00 기준", WidgetData.updatedLabel(nowMs, nowMs + 2 * 86400000L), "older update shows M/d HH:mm 기준");
+
+        System.out.println();
+        System.out.println("[11] Offline snapshot — saved HTML store + banner/retry rules (v1.2.1)");
+        String host = "ji1313.pythonanywhere.com";
+        check(OfflineLogic.isCacheablePageUrl("https://ji1313.pythonanywhere.com/", host), "root URL is cacheable");
+        check(OfflineLogic.isCacheablePageUrl("https://ji1313.pythonanywhere.com/arcade/", host), "arcade page is cacheable");
+        check(OfflineLogic.isCacheablePageUrl("https://www.ji1313.pythonanywhere.com/", host), "www host is cacheable");
+        check(!OfflineLogic.isCacheablePageUrl("http://ji1313.pythonanywhere.com/", host), "http URL is not cached");
+        check(!OfflineLogic.isCacheablePageUrl("https://example.com/", host), "other host is not cached");
+        check(!OfflineLogic.isCacheablePageUrl("https://ji1313.pythonanywhere.com/api/load", host), "api endpoint is not cached");
+        check(!OfflineLogic.isCacheablePageUrl("https://ji1313.pythonanywhere.com/hero-bg.jpg", host), "image asset is not cached");
+        check(!OfflineLogic.isCacheablePageUrl("https://ji1313.pythonanywhere.com/bgm.mp3", host), "audio asset is not cached");
+        check(OfflineLogic.looksLikeHtmlDocument(html), "live homepage HTML passes looksLikeHtmlDocument");
+        check(!OfflineLogic.looksLikeHtmlDocument("{\"ok\":true}"), "tiny JSON is not an HTML document");
+        check(!OfflineLogic.looksLikeHtmlDocument(null), "null is not an HTML document");
+        check(!OfflineLogic.looksLikeHtmlDocument("x".repeat(5000)), "long plain text without <html is not an HTML document");
+        check(OfflineLogic.shouldRefreshSnapshot(false, null, 0L, "https://ji1313.pythonanywhere.com/", 1000L, 600000L),
+                "missing snapshot → refresh");
+        check(!OfflineLogic.shouldRefreshSnapshot(true, "https://ji1313.pythonanywhere.com/", 1000L,
+                "https://ji1313.pythonanywhere.com/", 1000L + 599999L, 600000L), "fresh snapshot for same URL → no refresh");
+        check(OfflineLogic.shouldRefreshSnapshot(true, "https://ji1313.pythonanywhere.com/", 1000L,
+                "https://ji1313.pythonanywhere.com/", 1000L + 600000L, 600000L), "stale snapshot → refresh");
+        check(OfflineLogic.shouldRefreshSnapshot(true, "https://ji1313.pythonanywhere.com/", 1000L,
+                "https://ji1313.pythonanywhere.com/arcade/", 2000L, 600000L), "different URL → refresh");
+        check(!OfflineLogic.canServeSnapshot(false, "https://ji1313.pythonanywhere.com/", false), "no snapshot → cannot serve");
+        check(!OfflineLogic.canServeSnapshot(true, "https://ji1313.pythonanywhere.com/", true), "already retried → cannot serve again");
+        check(OfflineLogic.canServeSnapshot(true, "https://ji1313.pythonanywhere.com/", false), "snapshot + not retried → serve");
+        check(OfflineLogic.shouldShowOfflineBanner(false, false, false, false, false, false), "banner on when network offline");
+        check(OfflineLogic.shouldShowOfflineBanner(true, true, false, false, false, false), "banner on from a failed load even if ConnectivityManager says online");
+        check(!OfflineLogic.shouldShowOfflineBanner(true, false, false, false, false, false), "banner off when online and healthy");
+        check(!OfflineLogic.shouldShowOfflineBanner(false, true, true, false, true, false), "banner hidden under splash");
+        check(!OfflineLogic.shouldShowOfflineBanner(false, true, true, false, false, true), "banner hidden in fullscreen video");
+        check(OfflineLogic.shouldShowOfflineBanner(true, false, true, false, false, false), "banner on while snapshot page is shown");
+
+        // File store round trip in a temp directory (filesDir on device)
+        File tmpDir = Files.createTempDirectory("rescene-offline").toFile();
+        check(!OfflinePageStore.hasSavedPage(tmpDir), "empty dir has no snapshot");
+        check(OfflinePageStore.readBytes(tmpDir) == null, "readBytes null without snapshot");
+        check(!OfflinePageStore.save(tmpDir, "too small"), "tiny body is rejected");
+        check(OfflinePageStore.save(tmpDir, html), "live homepage HTML is saved");
+        check(OfflinePageStore.hasSavedPage(tmpDir), "snapshot exists after save");
+        eq(html, OfflinePageStore.read(tmpDir), "snapshot round trip is byte-exact");
+        String html2 = html.replace("</title>", "</title><!-- v2 -->");
+        check(OfflinePageStore.save(tmpDir, html2), "snapshot is replaced atomically");
+        eq(html2, OfflinePageStore.read(tmpDir), "replaced snapshot read back");
+        File[] leftovers = tmpDir.listFiles((d, n) -> n.endsWith(".tmp"));
+        check(leftovers == null || leftovers.length == 0, "no temp file left behind");
+        for (File f : tmpDir.listFiles()) f.delete();
+        tmpDir.delete();
 
         System.out.println();
         System.out.println("RESULT: " + passed + " passed, " + failed + " failed");

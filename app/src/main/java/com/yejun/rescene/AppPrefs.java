@@ -37,6 +37,10 @@ public final class AppPrefs {
     public static final String KEY_WIDGET_LAST_ATTEMPT = "widget_last_attempt";
     public static final String KEY_WIDGET_OFFLINE = "widget_offline";
 
+    /** v1.2.1: saved offline HTML snapshot — URL of the saved page and when it was fetched. */
+    public static final String KEY_OFFLINE_PAGE_URL = "offline_page_url";
+    public static final String KEY_OFFLINE_PAGE_SAVED_AT = "offline_page_saved_at";
+
     private AppPrefs() {}
 
     public static SharedPreferences get(Context ctx) {

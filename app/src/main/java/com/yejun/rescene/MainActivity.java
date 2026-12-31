@@ -55,6 +55,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -69,6 +70,7 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -80,7 +82,9 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
@@ -117,6 +121,23 @@ import java.util.regex.Pattern;
  * <p>v1.0.2 performance is kept: the WebView stays on a hardware layer, its renderer keeps
  * {@code RENDERER_PRIORITY_IMPORTANT}, offscreen pre-rastering stays on, and the injected audio
  * observer's backup polling stays at 3.5s (skipped while hidden and idle).</p>
+ *
+ * <p>v1.2.1 offline hotfix (the site sends {@code Cache-Control: no-store}, so WebView's own cache
+ * never has the homepage and {@code LOAD_CACHE_ELSE_NETWORK} always ended on Chromium's
+ * {@code ERR_INTERNET_DISCONNECTED} error page):</p>
+ * <ul>
+ *   <li>the last successfully loaded site HTML is saved to {@code filesDir/offline_page.html}
+ *       ({@link OfflinePageStore}) and served back to the WebView through
+ *       {@link WebViewClient#shouldInterceptRequest} when a load fails or the app starts offline —
+ *       the real site URL and origin are kept, so localStorage / history / back behave normally,</li>
+ *   <li>a main-frame error hides the WebView immediately and turns the offline banner on from the
+ *       failure itself (not only from ConnectivityManager),</li>
+ *   <li>{@code onPageFinished} is also delivered for Chromium's own error page — v1.2.0 treated
+ *       that as success and hid the offline screen again; v1.2.1 never treats a failed navigation
+ *       as success and has no cache-retry loop,</li>
+ *   <li>starting offline never calls the network: saved snapshot → else the dark-purple schedule
+ *       fallback screen, with the offline banner at the very top.</li>
+ * </ul>
  */
 public class MainActivity extends Activity {
 
@@ -460,14 +481,30 @@ public class MainActivity extends Activity {
     private LinearLayout offlineBanner;
     private TextView offlineBannerRetry;
     private ConnectivityManager.NetworkCallback networkCallback;
-    /** Last known connectivity (true = site reachable in principle). */
+    /** Last known connectivity reported by ConnectivityManager (true = a network with INTERNET). */
     private boolean networkOnline = true;
-    /** v1.2.0: one cache-first retry per failed page load before the offline fallback screen. */
-    private boolean triedCacheFallback = false;
-    /** v1.2.0: the screen currently shows cached / saved content because of offline. */
-    private boolean cachedFallbackActive = false;
-    /** v1.2.0: page was loaded while offline → reload automatically when back online. */
-    private boolean loadedWhileOffline = false;
+    /**
+     * v1.2.1 offline state machine:
+     * offlineEvidence — a real main-frame load failed (banner shows regardless of ConnectivityManager),
+     * snapshotPageVisible — the WebView is showing the saved HTML snapshot,
+     * offlineFallbackVisible — the native schedule fallback (offlineView) is on screen,
+     * snapshotRetryDone — this failure already retried once with the saved snapshot,
+     * interceptSnapshot (volatile) — answer the next main-frame request for snapshotUrl from filesDir,
+     * lastLoadFromSnapshot — the navigation in flight is that intercepted snapshot load,
+     * mainFrameFailed — onReceivedError fired for the navigation in flight (its onPageFinished is
+     * Chromium's own error page and must never be treated as a success).
+     */
+    private boolean offlineEvidence = false;
+    private boolean snapshotPageVisible = false;
+    private boolean offlineFallbackVisible = false;
+    private boolean snapshotRetryDone = false;
+    private volatile boolean interceptSnapshot = false;
+    private boolean lastLoadFromSnapshot = false;
+    private boolean mainFrameFailed = false;
+    /** v1.2.1: URL of the saved offline HTML snapshot (filesDir/offline_page.html). */
+    private volatile String snapshotUrl = null;
+    /** v1.2.1: prevents two snapshot downloads at once. */
+    private volatile boolean snapshotSaving = false;
     /** v1.2.0: open the calendar tab as soon as the next page finishes loading. */
     private boolean pendingCalendarTab = false;
 
@@ -537,6 +574,7 @@ public class MainActivity extends Activity {
         offlineBannerRetry = findViewById(R.id.offlineBannerRetry);
 
         darkTheme = prefs.getBoolean(AppPrefs.KEY_DARK, false);
+        snapshotUrl = prefs.getString(AppPrefs.KEY_OFFLINE_PAGE_URL, null);
         setupWebView();
         setupListeners();
         setupBell();
@@ -548,6 +586,14 @@ public class MainActivity extends Activity {
 
         // v1.2.0: connectivity monitor → online LOAD_DEFAULT / offline LOAD_CACHE_ELSE_NETWORK + banner
         registerNetworkMonitor();
+
+        // v1.2.1: started offline → never call the network at all (no chance of Chromium's
+        // ERR_INTERNET_DISCONNECTED page): show the saved HTML snapshot, else the fallback screen.
+        if (!networkOnline) {
+            try { splashView.setVisibility(View.GONE); } catch (Exception ignored) {}
+            offlineEvidence = true;
+            startOfflineContent();
+        }
 
         // v1.0.1: notification buttons (일시정지/재생/종료) are forwarded into the page's audio.
         PlaybackService.setControlListener(new PlaybackService.ControlListener() {
@@ -562,9 +608,12 @@ public class MainActivity extends Activity {
         boolean openHome = getIntent() != null && ACTION_OPEN_HOME.equals(getIntent().getAction());
         boolean openCalendar = getIntent() != null && ACTION_OPEN_CALENDAR.equals(getIntent().getAction());
         if (openCalendar) pendingCalendarTab = true;
-        if (openHome || openCalendar || savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+        boolean needLoad = openHome || openCalendar || savedInstanceState == null
+                || (networkOnline && webView.restoreState(savedInstanceState) == null);
+        if (needLoad && networkOnline) {
             webView.loadUrl(START_URL);
         }
+        // offline: startOfflineContent() above already put the snapshot / fallback on screen
 
         // Safety: never leave the splash up forever on a stalled network
         handler.postDelayed(new Runnable() {
@@ -592,18 +641,27 @@ public class MainActivity extends Activity {
         if (intent == null || webView == null) return;
         if (ACTION_OPEN_HOME.equals(intent.getAction())) {
             hideError();
-            webView.loadUrl(START_URL);
+            if (!networkOnline) {
+                startOfflineContent();
+            } else {
+                webView.loadUrl(START_URL);
+            }
         } else if (ACTION_OPEN_CALENDAR.equals(intent.getAction())) {
             hideError();
             String u = currentUrl;
             boolean atSiteRoot = !pageLoading && u != null
                     && (START_URL.equals(u) || ("https://" + INTERNAL_HOST).equals(u));
             if (atSiteRoot && errorView.getVisibility() != View.VISIBLE
-                    && offlineView.getVisibility() != View.VISIBLE) {
+                    && offlineView.getVisibility() != View.VISIBLE
+                    && (snapshotPageVisible || webView.getVisibility() == View.VISIBLE)) {
                 showCalendarTab(webView);
             } else {
                 pendingCalendarTab = true;
-                webView.loadUrl(START_URL);
+                if (!networkOnline) {
+                    startOfflineContent();
+                } else {
+                    webView.loadUrl(START_URL);
+                }
             }
         }
     }
@@ -724,7 +782,7 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.2.0");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.2.1");
 
         // v1.0.2 performance: GPU hardware layer, keep the renderer at important priority so it is
         // not deprioritised/backgrounded, and pre-raster offscreen tiles so scrolling does not
@@ -775,6 +833,8 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 pageLoading = true;
                 failedUrl = null;
+                // v1.2.1: a new navigation begins → a previous failure no longer applies.
+                mainFrameFailed = false;
                 if (url != null && !url.startsWith("data:") && !url.startsWith("about:")) currentUrl = url;
                 progressBar.setVisibility(View.VISIBLE);
                 progressBar.setProgress(0);
@@ -787,31 +847,96 @@ public class MainActivity extends Activity {
                 hideSplash();
             }
 
+            /**
+             * v1.2.1: serves the saved HTML snapshot (filesDir/offline_page.html) to the WebView for
+             * the armed main-frame request. Runs on a background thread. The real https URL is kept,
+             * so origin / localStorage / history stay identical to the live site.
+             */
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                try {
+                    if (request == null || request.getUrl() == null) return null;
+                    if (!request.isForMainFrame()) return null;
+                    if (!interceptSnapshot) return null;
+                    String target = snapshotUrl;
+                    if (target == null) return null;
+                    if (!request.getUrl().toString().equals(target)) return null;
+                    byte[] html = OfflinePageStore.readBytes(getFilesDir());
+                    if (html == null) return null;
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store");
+                    headers.put("Content-Type", "text/html; charset=utf-8");
+                    return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers,
+                            new ByteArrayInputStream(html));
+                } catch (Throwable t) {
+                    return null;
+                }
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 pageLoading = false;
                 progressBar.setVisibility(View.GONE);
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                if (refreshing) endRefresh();
+                final boolean snapshotNav = lastLoadFromSnapshot;
+                lastLoadFromSnapshot = false;
+                interceptSnapshot = false;
+
+                if (mainFrameFailed) {
+                    // v1.2.1: Chromium ALSO calls onPageFinished for its own error page
+                    // (chrome-error://chromewebdata). v1.2.0 treated that as success, which hid
+                    // the offline screen again, reset the retry flag (infinite retry loop) and
+                    // turned the banner off. A failed navigation is never a success: the error
+                    // handler owns the screen and the WebView stays hidden.
+                    hideSplash();
+                    updateRefreshEnabled();
+                    return;
+                }
+
                 hideSplash();
                 evaluateTheme(view);
                 injectAudioObserver(view);
-                if (refreshing) endRefresh();
-                // v1.2.0: page came up (live or from cache). Remember whether it is cached/offline
-                // content so the offline banner stays honest, then jump to the calendar if the
-                // widget asked for it.
-                boolean wasCacheRetry = triedCacheFallback;
-                triedCacheFallback = false;
-                hideError();
-                hideOfflineFallback();
-                cachedFallbackActive = wasCacheRetry || !networkOnline;
-                loadedWhileOffline = cachedFallbackActive;
-                updateOfflineBanner();
-                if (pendingCalendarTab) {
-                    pendingCalendarTab = false;
-                    showCalendarTab(view);
+
+                if (snapshotNav) {
+                    // v1.2.1: the saved offline HTML snapshot is rendered → show it with the banner.
+                    hideOfflineFallbackUi();
+                    snapshotPageVisible = true;
+                    offlineEvidence = true;
+                    snapshotRetryDone = false;   // a further failed link tap may retry the snapshot again
+                    if (webView != null) webView.setVisibility(View.VISIBLE);
+                    updateBellVisibility();
+                    updateRefreshEnabled();
+                    updateOfflineBanner();
+                    if (pendingCalendarTab) {
+                        pendingCalendarTab = false;
+                        showCalendarTab(view);
+                    }
+                    return;
                 }
-                updateRefreshEnabled();
+
+                if (isInternalUrl(url)) {
+                    // A real page from the live site.
+                    snapshotPageVisible = false;
+                    offlineEvidence = false;
+                    snapshotRetryDone = false;
+                    hideError();
+                    hideOfflineFallbackUi();
+                    if (webView != null) webView.setVisibility(View.VISIBLE);
+                    updateBellVisibility();
+                    updateRefreshEnabled();
+                    updateOfflineBanner();
+                    saveOfflineSnapshotAsync(url);
+                    if (pendingCalendarTab) {
+                        pendingCalendarTab = false;
+                        showCalendarTab(view);
+                    }
+                } else {
+                    updateBellVisibility();
+                    updateRefreshEnabled();
+                    updateOfflineBanner();
+                }
             }
 
             @Override
@@ -827,8 +952,8 @@ public class MainActivity extends Activity {
                 if (request != null && request.isForMainFrame() && request.getUrl() != null) {
                     int code = 0;
                     try { code = error.getErrorCode(); } catch (Exception ignored) {}
-                    // v1.2.0: never drop straight to the bare error screen — retry from the WebView
-                    // cache first, then fall back to the saved-schedule offline screen.
+                    // v1.2.1: hide the WebView at once, then retry once with the saved HTML
+                    // snapshot (filesDir/offline_page.html) or show the offline schedule screen.
                     handleMainFrameError(request.getUrl().toString(), code);
                 }
             }
@@ -1079,13 +1204,22 @@ public class MainActivity extends Activity {
             pullIndicator.setVisibility(View.INVISIBLE);
             errorView.setVisibility(View.GONE);
             offlineView.setVisibility(View.GONE);
-            triedCacheFallback = false;
+            offlineFallbackVisible = false;
+            snapshotPageVisible = false;
+            snapshotRetryDone = false;
+            mainFrameFailed = false;
+            lastLoadFromSnapshot = false;
+            interceptSnapshot = false;
             setupWebView();
             applyTheme(darkTheme, true);
             updateBellVisibility();
             updateRefreshEnabled();
             updateOfflineBanner();
-            webView.loadUrl(target);
+            if (!networkOnline) {
+                startOfflineContent();
+            } else {
+                webView.loadUrl(target);
+            }
             Toast.makeText(this, "화면을 다시 불러오고 있어요", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             // Last resort: restart the activity the old way.
@@ -1367,7 +1501,7 @@ public class MainActivity extends Activity {
                     conn.setInstanceFollowRedirects(true);
                     conn.setRequestMethod("GET");
                     conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty())
-                            ? userAgent : "Mozilla/5.0 (Linux; Android) RESCENE-App/1.1.0");
+                            ? userAgent : "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.1");
                     conn.setRequestProperty("Accept", "image/*,*/*;q=0.8");
                     conn.setRequestProperty("Accept-Encoding", "gzip");
                     if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
@@ -1477,6 +1611,12 @@ public class MainActivity extends Activity {
 
     private void startRefresh() {
         if (refreshing) return;
+        if (!networkOnline) {
+            // v1.2.1: offline pull-to-refresh → re-check connectivity / reconnect instead of
+            // reloading a URL whose WebView cache is guaranteed empty (no-store).
+            onReconnectClicked();
+            return;
+        }
         refreshing = true;
         pullIndicator.setVisibility(View.VISIBLE);
         pullIndicator.setAlpha(1f);
@@ -1556,7 +1696,7 @@ public class MainActivity extends Activity {
         updateRefreshEnabled();
     }
 
-    // ------------------------------------------------------------------ offline mode (v1.2.0)
+    // ------------------------------------------------------------------ offline mode (v1.2.0 · v1.2.1 snapshot)
 
     /** True when Android reports an active network with internet capability. */
     private boolean isNetworkAvailable() {
@@ -1637,62 +1777,119 @@ public class MainActivity extends Activity {
         boolean was = networkOnline;
         networkOnline = online;
         if (!online) {
-            // Offline: cached-first loading from now on + visible status banner.
+            // v1.2.1: offline = offline evidence as well → banner shows from now on, even over a live page.
             applyCacheMode(false);
+            offlineEvidence = true;
             updateOfflineBanner();
             return;
         }
         applyCacheMode(true);
-        boolean recovering = offlineView.getVisibility() == View.VISIBLE
-                || errorView.getVisibility() == View.VISIBLE
-                || cachedFallbackActive;
-        if (was && !recovering) {
+        boolean recovering = offlineFallbackVisible || snapshotPageVisible || offlineEvidence
+                || errorView.getVisibility() == View.VISIBLE;
+        if (!recovering) {
             updateOfflineBanner();
             return;
         }
-        updateOfflineBanner();
-        if (offlineView.getVisibility() == View.VISIBLE || errorView.getVisibility() == View.VISIBLE
-                || cachedFallbackActive || loadedWhileOffline) {
-            reloadFromNetwork();
-        }
-        if (recovering || !was) {
+        reloadFromNetwork();
+        if (was || recovering) {
             try { Toast.makeText(MainActivity.this, "다시 연결됐어요", Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {}
         }
     }
 
     /**
-     * Main-frame load failure. 1st try: reload once in cache-first mode (the previously visited
-     * site opens instantly). If even the cache is empty → the native offline fallback screen with
-     * the saved schedule snapshot. Never the bare error page while offline.
+     * v1.2.1: Main-frame load failure. Chromium's own error page (웹페이지를 사용할 수 없음 /
+     * ERR_INTERNET_DISCONNECTED) must never stay on screen: the WebView is hidden at once, the
+     * offline banner is turned on from the failure itself, then we retry ONCE with the HTML
+     * snapshot stored in filesDir/offline_page.html (the site answers Cache-Control: no-store, so
+     * WebView's HTTP cache never holds the page — the v1.2.0 cache retry always failed and just
+     * looped). Without a snapshot → the native dark-purple offline schedule screen.
      */
     private void handleMainFrameError(String url, int code) {
         if (isFinishing()) return;
         if (url == null || url.startsWith("about:") || url.startsWith("data:")) return;
-        if (!triedCacheFallback) {
-            triedCacheFallback = true;
-            cachedFallbackActive = true;
-            loadedWhileOffline = true;
-            applyCacheMode(false);
-            progressBar.setVisibility(View.VISIBLE);
-            progressBar.setProgress(0);
-            updateOfflineBanner();
-            final String retryUrl = url;
-            handler.post(new Runnable() {
-                @Override public void run() {
-                    try {
-                        if (webView != null && !isFinishing()) webView.loadUrl(retryUrl);
-                    } catch (Exception e) {
-                        showOfflineFallback();
-                    }
-                }
-            });
-            return;
-        }
         // SSL problems keep the dedicated security message.
         if (code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) {
-            cachedFallbackActive = false;
+            offlineEvidence = false;
+            if (webView != null) {
+                try { webView.setVisibility(View.VISIBLE); } catch (Exception ignored) {}
+            }
             showError(url, code);
             return;
+        }
+        mainFrameFailed = true;
+        pageLoading = false;
+        refreshing = false;
+        hidePullIndicator();
+        forceHidePullIndicator();
+        progressBar.setVisibility(View.GONE);
+        hideSplash();
+
+        // Hide the WebView synchronously so Chromium's error page is never visible for a frame.
+        if (webView != null) {
+            try { webView.setVisibility(View.INVISIBLE); } catch (Exception ignored) {}
+        }
+        hideError();
+
+        // A real failed load is offline evidence regardless of what ConnectivityManager says
+        // (Wi-Fi without internet, or a NetworkCallback that has not arrived yet).
+        offlineEvidence = true;
+        if (!isNetworkAvailable()) networkOnline = false;
+        updateOfflineBanner();
+        updateRefreshEnabled();
+
+        String savedUrl = snapshotUrl;
+        boolean snapshotExists = OfflinePageStore.hasSavedPage(getFilesDir());
+        if (OfflineLogic.canServeSnapshot(snapshotExists, savedUrl, snapshotRetryDone)) {
+            snapshotRetryDone = true;
+            lastLoadFromSnapshot = true;
+            interceptSnapshot = true;
+            currentUrl = savedUrl;
+            try {
+                if (webView != null) {
+                    webView.loadUrl(savedUrl);
+                } else {
+                    lastLoadFromSnapshot = false;
+                    interceptSnapshot = false;
+                    showOfflineFallback();
+                }
+            } catch (Exception e) {
+                lastLoadFromSnapshot = false;
+                interceptSnapshot = false;
+                showOfflineFallback();
+            }
+            return;
+        }
+        lastLoadFromSnapshot = false;
+        interceptSnapshot = false;
+        showOfflineFallback();
+    }
+
+    /**
+     * v1.2.1: offline start / "다시 연결" while offline — show the saved HTML snapshot when we
+     * have one (served through shouldInterceptRequest, no network touched), otherwise the native
+     * offline schedule fallback screen immediately.
+     */
+    private void startOfflineContent() {
+        if (webView == null) return;
+        offlineEvidence = true;
+        applyCacheMode(false);
+        hideError();
+        String savedUrl = snapshotUrl;
+        if (OfflineLogic.canServeSnapshot(OfflinePageStore.hasSavedPage(getFilesDir()), savedUrl, false)) {
+            snapshotRetryDone = false;
+            lastLoadFromSnapshot = true;
+            interceptSnapshot = true;
+            mainFrameFailed = false;
+            currentUrl = savedUrl;
+            updateOfflineBanner();
+            try {
+                webView.setVisibility(View.INVISIBLE);
+                webView.loadUrl(savedUrl);
+                return;
+            } catch (Exception e) {
+                lastLoadFromSnapshot = false;
+                interceptSnapshot = false;
+            }
         }
         showOfflineFallback();
     }
@@ -1707,20 +1904,27 @@ public class MainActivity extends Activity {
         progressBar.setVisibility(View.GONE);
         hideSplash();
         errorView.setVisibility(View.GONE);
+        if (webView != null) {
+            try { webView.setVisibility(View.INVISIBLE); } catch (Exception ignored) {}
+        }
+        snapshotPageVisible = false;
+        offlineEvidence = true;
         populateOfflineView();
+        offlineFallbackVisible = true;
         offlineView.setVisibility(View.VISIBLE);
-        cachedFallbackActive = true;
-        loadedWhileOffline = true;
         updateBellVisibility();
         updateRefreshEnabled();
         updateOfflineBanner();
     }
 
-    private void hideOfflineFallback() {
-        if (offlineView != null && offlineView.getVisibility() == View.VISIBLE) {
+    /** Hides the native fallback screen (does not touch the offline flags or the banner). */
+    private void hideOfflineFallbackUi() {
+        boolean wasVisible = offlineView != null && offlineView.getVisibility() == View.VISIBLE;
+        if (wasVisible) {
             offlineView.setVisibility(View.GONE);
-            updateBellVisibility();
         }
+        offlineFallbackVisible = false;
+        if (wasVisible) updateBellVisibility();
     }
 
     private void populateOfflineView() {
@@ -1748,28 +1952,44 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
-    /** Banner is shown whenever we are offline or showing cached content (not on splash/fullscreen). */
+    /** Banner (v1.2.1): shown on offline evidence or offline content, never under the splash/fullscreen. */
     private void updateOfflineBanner() {
         if (offlineBanner == null) return;
-        boolean show = (!networkOnline || cachedFallbackActive)
-                && splashView != null && splashView.getVisibility() != View.VISIBLE
-                && customView == null;
+        boolean splashVisible = splashView != null && splashView.getVisibility() == View.VISIBLE;
+        boolean show = OfflineLogic.shouldShowOfflineBanner(networkOnline, offlineEvidence,
+                snapshotPageVisible, offlineFallbackVisible, splashVisible, customView != null);
         try {
             offlineBanner.setVisibility(show ? View.VISIBLE : View.GONE);
         } catch (Exception ignored) {}
-        if (webView != null) {
-            try {
-                ViewGroup.LayoutParams lp = webView.getLayoutParams();
-                if (lp instanceof FrameLayout.LayoutParams) {
-                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
-                    int m = show ? dp(OFFLINE_BANNER_DP) : 0;
-                    if (flp.topMargin != m) {
-                        flp.topMargin = m;
-                        webView.setLayoutParams(flp);
-                    }
+        applyWebViewTopInset(show ? dp(OFFLINE_BANNER_DP) : 0);
+        if (show) {
+            // The banner may include a status-bar inset (fitsSystemWindows) → match its real height.
+            offlineBanner.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (offlineBanner != null && offlineBanner.getVisibility() == View.VISIBLE) {
+                            int h = offlineBanner.getHeight();
+                            if (h > 0) applyWebViewTopInset(h);
+                        }
+                    } catch (Exception ignored) {}
                 }
-            } catch (Exception ignored) {}
+            });
         }
+    }
+
+    /** Keeps the WebView just under the native offline banner (banner never covers the site header). */
+    private void applyWebViewTopInset(int px) {
+        if (webView == null) return;
+        try {
+            ViewGroup.LayoutParams lp = webView.getLayoutParams();
+            if (lp instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
+                if (flp.topMargin != px) {
+                    flp.topMargin = px;
+                    webView.setLayoutParams(flp);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     /** Banner "↻ 다시 연결" / offline screen "다시 연결" button. */
@@ -1777,6 +1997,7 @@ public class MainActivity extends Activity {
         boolean online = isNetworkAvailable();
         if (!online) {
             networkOnline = false;
+            offlineEvidence = true;
             updateOfflineBanner();
             Toast.makeText(this, "아직 오프라인 상태예요 · 연결된 뒤 다시 눌러 주세요", Toast.LENGTH_SHORT).show();
             return;
@@ -1785,20 +2006,72 @@ public class MainActivity extends Activity {
         reloadFromNetwork();
     }
 
-    /** Fresh load from the server (online mode), clearing cache-fallback flags and overlays. */
+    /**
+     * Fresh load from the server (online mode). Offline overlays stay on screen until the real
+     * page is ready; the WebView stays hidden while reloading from an offline screen, so the
+     * Chromium error page can never flash.
+     */
     private void reloadFromNetwork() {
-        triedCacheFallback = false;
-        cachedFallbackActive = false;
-        loadedWhileOffline = false;
+        snapshotRetryDone = false;
+        lastLoadFromSnapshot = false;
+        interceptSnapshot = false;
         applyCacheMode(true);
         hideError();
-        hideOfflineFallback();
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setProgress(0);
         updateOfflineBanner();
         String target = (currentUrl != null && currentUrl.startsWith("https://" + INTERNAL_HOST))
                 ? currentUrl : START_URL;
         try { webView.loadUrl(target); } catch (Exception ignored) {}
+    }
+
+    /**
+     * v1.2.1: after a real online page finishes, store its HTML in filesDir/offline_page.html so
+     * the next offline start can show the actual site instead of Chromium's error page (the server
+     * sends Cache-Control: no-store, so WebView's own cache never keeps it).
+     */
+    private void saveOfflineSnapshotAsync(final String pageUrl) {
+        try {
+            if (!OfflineLogic.isCacheablePageUrl(pageUrl, INTERNAL_HOST)) return;
+            if (snapshotSaving) return;
+            final long now = System.currentTimeMillis();
+            final long savedAt = prefs.getLong(AppPrefs.KEY_OFFLINE_PAGE_SAVED_AT, 0L);
+            if (!OfflineLogic.shouldRefreshSnapshot(OfflinePageStore.hasSavedPage(getFilesDir()), snapshotUrl,
+                    savedAt, pageUrl, now, OfflineLogic.SNAPSHOT_MAX_AGE_MS)) {
+                return;
+            }
+            snapshotSaving = true;
+            String ck = null;
+            try { ck = CookieManager.getInstance().getCookie(pageUrl); } catch (Exception ignored) {}
+            final String cookie = ck;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        byte[] bytes = HttpFetcher.getBytes(pageUrl, HttpFetcher.DEFAULT_TIMEOUT_MS,
+                                HttpFetcher.DEFAULT_TIMEOUT_MS, "text/html,*/*;q=0.8", cookie);
+                        String html = new String(bytes, StandardCharsets.UTF_8);
+                        if (!OfflineLogic.looksLikeHtmlDocument(html)) return;
+                        if (!OfflinePageStore.save(getFilesDir(), html)) return;
+                        snapshotUrl = pageUrl;
+                        prefs.edit()
+                                .putString(AppPrefs.KEY_OFFLINE_PAGE_URL, pageUrl)
+                                .putLong(AppPrefs.KEY_OFFLINE_PAGE_SAVED_AT, System.currentTimeMillis())
+                                .apply();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        snapshotSaving = false;
+                    }
+                }
+            }, "rescene-offline-snapshot").start();
+        } catch (Throwable ignored) {}
+    }
+
+    /** True when the URL belongs to the site host (https). */
+    private static boolean isInternalUrl(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(Locale.US);
+        return u.startsWith("https://" + INTERNAL_HOST + "/") || u.equals("https://" + INTERNAL_HOST)
+                || u.startsWith("https://www." + INTERNAL_HOST + "/") || u.equals("https://www." + INTERNAL_HOST);
     }
 
     /** Runs the site's showTab('calendar') after the page is ready (widget card tap). */

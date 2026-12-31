@@ -1,3 +1,33 @@
+# RESCENE App v1.2.1 (Android APK — 오프라인 핫픽스)
+
+리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.
+**오프라인에서 앱을 열면 안드로이드 기본 오류 화면(`웹페이지를 사용할 수 없음` / `net::ERR_INTERNET_DISCONNECTED`)이 뜨던 v1.2.0 버그를 고친 핫픽스**입니다.
+기존 기능(위젯·오늘 일정 알림·새 소식 알림·백그라운드 재생·MediaSession·갤러리 저장·앱 내 업데이트 팝업)은 그대로입니다.
+
+## 다운로드
+- `RESCENE-App-v1.2.1.apk` (debug 서명 — Android 7.0+ / minSdk 24 · **versionCode 6** · versionName `1.2.1`)
+- v1.1.0·v1.2.0과 **같은 서명 키**입니다 → 기존 앱 위에 덮어쓰기 업데이트(삭제 불필요).
+
+## 🐞 v1.2.0에서 왜 그대로 떴났나
+1. 사이트가 홈페이지를 `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`으로 보내서 WebView의 디스크 캐시에 페이지가 **전혀 저장되지 않았습니다**. → `LOAD_CACHE_ELSE_NETWORK` 재시도는 항상 실패.
+2. WebView는 자체 오류 페이지(`chrome-error://chromewebdata`)를 띄울 때도 `onPageFinished`를 호출합니다. v1.2.0은 그것을 성공으로 착각해 `hideOfflineFallback()`·`hideError()`로 오프라인 화면을 다시 숨기고 `triedCacheFallback`을 리셋(무한 재시도 루프)했으며 배너 상태까지 다시 계산해 꺼 버렸습니다.
+3. 배너 표시가 `ConnectivityManager` 판단(online 여부)에만 묶여 있어, 실제 로드가 실패했어도 바로 오프라인 증거로 받아들이지 않았습니다.
+4. 오프라인 시작 시 스플래시 뒤에서 배너가 가려지고, 실패 시 WebView를 숨기는 처리가 없어 Chromium 오류 화면이 한 프레임 이상 그대로 노출됐습니다.
+
+## ✅ v1.2.1 변경 사항
+- **HTML 스냅샷 직접 저장**: 온라인 로드가 성공하면 그 HTML을 앱 내부 `filesDir/offline_page.html`에 원자적으로 저장(2KB~4MB 가드, 10분 지나면 다음 로드 때 최신으로 교체, WebView 쿠키 포함 다운로드).
+- **스냅샷을 실제 주소 그대로 되돌려 주기**: `shouldInterceptRequest`(메인 프레임)로 저장된 HTML을 200 `text/html`로 응답 → 진짜 `https://ji1313.pythonanywhere.com/` origin 유지(localStorage·뒤로가기·기록 정상). 서버 `no-store` 헤더와 무관.
+- **오류 화면 절대 노출 금지**: 메인 프레임 `onReceivedError`가 오면 즉시 WebView를 `INVISIBLE`로 숨기고(스냅샷 로드가 끝나기 전까지 유지) 바로 배너를 켲니다. 스냅샷이 있으면 그 스냅샷으로 1회 재시도, 없으면 다크·보라 오프라인 일정 화면을 즉시 표시.
+- **오프라인 시작**: `isNetworkAvailable()==false`면 네트워크 요청 자체를 하지 않고 스냅샷 → 없으면 오프라인 일정 화면을 바로 표시(스플래시 즉시 숨김).
+- **`onPageFinished` 오류 페이지 오인 방지**: 실패한 내비게이션의 `onPageFinished`는 성공 처리하지 않고 오프라인 화면·배너를 유지. 캐시 재시도 루프 제거.
+- **배너**: 로드 실패 자체도 오프라인 증거로 판정. `fitsSystemWindows`로 상태바 아래 항상 표시, WebView는 배너 실제 높이만큼 아래로 밀어 사이트 헤더를 가리지 않음.
+- **다시 연결**: 배너/오프라인 화면 버튼·자동 복구 시 스냅샷·오프라인 화면을 유지한 채 온라인 로드 → 성공하면 배너가 사라지고 최신 페이지로 교체. 오프라인 중 당겨서 새로고침은 재연결 시도로 동작.
+- SSL 인증서 오류는 기존 전용 안내 화면 유지, 서버 점검(503) 페이지는 가리지 않음.
+- UA `RESCENE-App/1.2.1`(HttpFetcher) · `RESCENEApp/1.2.1`(WebView) · `versionCode 6` · `versionName "1.2.1"`
+- JVM 단위 테스트 34개 추가 — **155 passed / 0 failed**
+
+---
+
 # RESCENE App v1.2.0 (Android APK — 홈 화면 일정 위젯 · 오프라인 모드)
 
 리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.

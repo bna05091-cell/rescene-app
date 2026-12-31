@@ -17,7 +17,7 @@ public final class HttpFetcher {
     public static final String RELEASES_API = "https://api.github.com/repos/bna05091-cell/rescene-app/releases/latest";
     public static final String RELEASES_PAGE = "https://github.com/bna05091-cell/rescene-app/releases/latest";
 
-    public static final String UA = "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.0";
+    public static final String UA = "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.1";
 
     /** v1.1.0: generous 10s default (the site is ~540KB raw / ~120KB gzipped). */
     public static final int DEFAULT_TIMEOUT_MS = 10000;
@@ -33,6 +33,15 @@ public final class HttpFetcher {
 
     /** GET returning raw bytes (gzip is transparently decoded when the server compresses). */
     public static byte[] getBytes(String url, int connectTimeoutMs, int readTimeoutMs, String accept) throws IOException {
+        return getBytes(url, connectTimeoutMs, readTimeoutMs, accept, null);
+    }
+
+    /**
+     * v1.2.1: same as {@link #getBytes(String, int, int, String)} with an optional Cookie header
+     * (used to save the offline HTML snapshot with the WebView's own site cookie).
+     */
+    public static byte[] getBytes(String url, int connectTimeoutMs, int readTimeoutMs, String accept,
+                                  String cookie) throws IOException {
         HttpURLConnection conn = null;
         InputStream in = null;
         try {
@@ -44,6 +53,7 @@ public final class HttpFetcher {
             conn.setRequestProperty("User-Agent", UA);
             conn.setRequestProperty("Accept", accept != null ? accept : "*/*");
             conn.setRequestProperty("Accept-Language", "ko-KR,ko;q=0.9,en;q=0.8");
+            if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
             // v1.1.0: the homepage is 540KB raw but ~120KB gzipped — big saving on mobile data.
             conn.setRequestProperty("Accept-Encoding", "gzip");
             conn.setRequestProperty("Cache-Control", "no-cache");

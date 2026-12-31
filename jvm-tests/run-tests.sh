@@ -11,5 +11,6 @@ SRC="$ROOT/app/src/main/java/com/yejun/rescene"
 "$JAVAC" -encoding UTF-8 -d "$OUT" \
   "$SRC/MiniJson.java" "$SRC/ResceneData.java" "$SRC/ReleaseLogic.java" "$SRC/HttpFetcher.java" \
   "$SRC/PlaybackLogic.java" "$SRC/WidgetData.java" \
+  "$SRC/OfflineLogic.java" "$SRC/OfflinePageStore.java" \
   "$ROOT/jvm-tests/ResceneDataTest.java"
 "$JAVA" -Dfile.encoding=UTF-8 -cp "$OUT" ResceneDataTest "${1:-/workspace/rescene-web-deploy/index.html}"

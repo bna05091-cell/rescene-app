@@ -3,7 +3,7 @@
 `https://ji1313.pythonanywhere.com/` (RESCENE · PULSE 리센느 팬 아카이브)를 전용 앱처럼 열어 주는 안드로이드 WebView 앱입니다. 브라우저 주소창 없이 사이트가 화면을 꽉 채우고, 사이트의 라이트/다크 테마에 맞춰 상태바 색까지 자동으로 바뀝니다.
 
 - **패키지명**: `com.yejun.rescene`
-- **버전**: `versionCode 5` · `versionName "1.2.0"`
+- **버전**: `versionCode 6` · `versionName "1.2.1"`
 - **앱 이름 / 아이콘**: `RESCENE` · 커스텀 날개 로고 (어댑티브 아이콘 포함)
 - **최소 사양**: Android 7.0 (API 24) 이상 · `compileSdk / targetSdk 34`
 - **외부 라이브러리 없음**: 순수 Android framework (WebView, MediaSession, Notification, AlarmManager, JobScheduler, DownloadManager, HttpURLConnection)
@@ -13,7 +13,7 @@
 | 기능 | 설명 |
 | --- | --- |
 | **홈 화면 일정 위젯 (v1.2.0)** | 홈 화면에 추가하는 카드형(4×3, 리사이즈 가능) RESCENE 일정 위젯. 다크·보라/골드 테마에 `RESCENE` 헤더·오늘 날짜·새로고침(↻) 버튼을 갖췄고, **오늘(KST) 일정**을 맨 위 `오늘` 배지로 강조한 뒤 **다가오는 일정 3건**을 `D-N · MM/DD(요일) · 제목`으로 보여줍니다. 데이터는 홈페이지의 `FIXED_EVENTS`/`RECURRING_EVENTS`와 `/api/load`의 `config.custom_events`를 합쳐 사이트 달력과 같은 순서로 계산하며, 30분마다 자동 갱신 + 앱을 열 때/돌아올 때도 갱신합니다. `SharedPreferences`에 마지막 일정을 캐시해 **오프라인에서도 저장된 일정**을 보여 주고, 새로고침이 실패하면 헤더에 작은 `오프라인` 태그를 남깁니다. 위젯 본문을 탭하면 앱이 열리며 **일정(달력) 탭**으로 이동합니다. |
-| **오프라인 모드 (v1.2.0)** | `ConnectivityManager.NetworkCallback`으로 온라인/오프라인을 실시간 감지합니다. 온라인이면 `LOAD_DEFAULT`로 최신 페이지를, 오프라인이면 `LOAD_CACHE_ELSE_NETWORK`로 **WebView 캐시의 리센느 사이트**를 바로 엽니다. 페이지 로드가 실패하면 먼저 **캐시에서 한 번 더 시도**하고, 캐시도 없으면 **다크·보라 테마의 오프라인 전용 화면**에 저장된 오늘·다가오는 일정(`SharedPreferences` 캐시, 첫 설치라면 `assets/offline_schedule.txt` 기본 스냅샷)과 `"오프라인 모드 · 마지막 저장된 일정 표시 중"` 배지·`다시 연결` 버튼을 보여 줍니다. 오프라인 동안에는 캐시 화면·오프라인 화면 어디서든 상단에 **`📡 오프라인 상태 · 저장된 화면을 표시 중` + `↻ 다시 연결` 네이티브 배너**가 뜨고, 다시 연결되면 배너가 **자동으로 사라지며** 캐시로 열려 있던 화면은 자동 새로고침됩니다. |
+| **오프라인 모드 (v1.2.1 핫픽스)** | 서버가 홈페이지를 `Cache-Control: no-store`로 보내 WebView 캐시에는 페이지가 남지 않습니다. 그래서 온라인으로 페이지를 불러오면 앱이 그 HTML을 내부 저장소 `filesDir/offline_page.html`에 직접 저장(`OfflinePageStore`, 10분 지나면 다시 받음)해 두고, 오프라인 시작·로드 실패 시 `shouldInterceptRequest`로 **그 저장 HTML을 실제 사이트 주소 그대로** 돌려줍니다. 실패한 로드는 WebView를 즉시 숨기고(Chromium의 `웹페이지를 사용할 수 없음`/`ERR_INTERNET_DISCONNECTED` 화면은 단 1프레임도 보이지 않음) 스냅샷이 없으면 **다크·보라 테마 오프라인 일정 화면**(`SharedPreferences` 캐시, 첫 설치라면 `assets/offline_schedule.txt`)을 바로 보여 줍니다. 오프라인 증거(로드 실패 자체 포함)가 있으면 상단에 **`📡 오프라인 상태 · 저장된 화면을 표시 중` + `↻ 다시 연결` 네이티브 배너**(`fitsSystemWindows`, WebView를 배너 높이만큼 아래로)가 항상 뜨고, 다시 연결되면 배너가 자동으로 사라지며 최신 페이지로 자동 새로고침됩니다. |
 | **전용 앱 화면** | WebView가 화면 전체를 채우고 상단 주소창·툴바가 없습니다. 사이트 헤더의 🌙/☀️ 테마 전환을 감지해 상태바·내비게이션 바 색과 아이콘 밝기를 즉시 맞춥니다. |
 | **부드러운 시작 화면** | 날개 로고 스플래시가 뜬 뒤 첫 화면이 준비되면 자연스럽게 사라집니다. |
 | **WebView 설정** | JavaScript · DOM Storage · Database · 쿠키/세션 영구 유지(`CookieManager.setAcceptCookie`, `flush()`), `mediaPlaybackRequiresUserGesture=false`(배경음악 `bgm.mp3` 재생), `MIXED_CONTENT_NEVER_ALLOW`(사이트·아케이드 전수 확인 결과 `http://` 리소스 0건), 파일 업로드(`onShowFileChooser`, 다중 선택 지원). |
@@ -36,7 +36,7 @@
 
 ## 📲 설치 방법
 
-1. `RESCENE-App-v1.2.0.apk`를 폰으로 다운로드합니다.
+1. `RESCENE-App-v1.2.1.apk`를 폰으로 다운로드합니다.
 2. 파일을 탭 → **출처를 알 수 없는 앱 허용** → **설치**.
 3. 홈 화면의 **RESCENE** 아이콘을 엽니다.
 4. 첫 실행 때 뜨는 알림 권한을 허용하면 매일 아침 일정 알림과 새 소식 알림을 받을 수 있습니다.
@@ -58,7 +58,9 @@ GRADLE_USER_HOME=/workspace/.tmp/gradle-home \
 - `ReleaseLogic.java` — `isNewerVersion(current, latest)` semver 숫자 비교, `parseLatestRelease(json)` 파싱
 - `WidgetData.java` — v1.2.0 위젯 데이터(오늘·다가오는 일정 계산, `custom_events` 병합, 스냅샷 인코딩/디코딩, D-day·날짜 포맷, 오프라인 폴백 모델)
 - `PlaybackLogic.java` — v1.1.0 MediaSession 헬퍼(위치 보정·속도·시크 명령 왕복·메타데이터/상태 중복 방지 키)
-- `HttpFetcher.java` — v1.1.0 gzip 해제(`maybeGunzip`)·`readAll`·`getBytes`, UA `RESCENE-App/1.1.0`, 10초 타임아웃
+- `OfflineLogic.java` — v1.2.1 오프라인 스냅샷 규칙(캐시 가능한 페이지 URL 판별, HTML 문서 검사, 10분 갱신 규칙, 스냅샷 1회 재시도 조건, 배너 표시 규칙)
+- `OfflinePageStore.java` — v1.2.1 `filesDir/offline_page.html` 원자적 저장·읽기(임시 파일 → rename, 크기 가드 2KB~4MB)
+- `HttpFetcher.java` — v1.1.0 gzip 해제(`maybeGunzip`)·`readAll`·`getBytes`, v1.2.1 Cookie 헤더 오버로드·UA `RESCENE-App/1.2.1`, 10초 타임아웃
 - `PlaybackService.java` — v1.0.1 백그라운드 재생 Foreground Service + v1.1.0 네이티브 `MediaSession`(MediaMetadata·PlaybackState·콜백)
 - `UpdateChecker.java` / `ApkFileProvider.java` — v1.1.0 `DownloadManager` 앱 내 APK 다운로드 + `content://` 설치 화면 호출, 브라우저 폴백
 - `MainActivity.java` — v1.0.2 성능 최적화 유지 + v1.1.0 `DownloadListener`(사진 저장)·렌더러 크래시 복구·다크 다이얼로그·햅틱·`MediaSession` 시크 연결

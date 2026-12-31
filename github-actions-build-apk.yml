@@ -40,6 +40,8 @@ jobs:
             app/src/main/java/com/yejun/rescene/HttpFetcher.java \
             app/src/main/java/com/yejun/rescene/PlaybackLogic.java \
             app/src/main/java/com/yejun/rescene/WidgetData.java \
+            app/src/main/java/com/yejun/rescene/OfflineLogic.java \
+            app/src/main/java/com/yejun/rescene/OfflinePageStore.java \
             jvm-tests/ResceneDataTest.java
           java -Dfile.encoding=UTF-8 -cp build/jvm-tests ResceneDataTest build/index-fixture.html
 
@@ -47,10 +49,10 @@ jobs:
         run: gradle --no-daemon assembleDebug
 
       - name: Copy APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk RESCENE-App-v1.2.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk RESCENE-App-v1.2.1.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RESCENE-App-v1.2.0
-          path: RESCENE-App-v1.2.0.apk
+          name: RESCENE-App-v1.2.1
+          path: RESCENE-App-v1.2.1.apk

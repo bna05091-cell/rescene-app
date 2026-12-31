@@ -280,12 +280,15 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- v1.2.0: native offline banner (over the cached site / error / fallback screens) -->
+    <!-- v1.2.0: native offline banner (over the cached site / error / fallback screens)
+         v1.2.1: always the top-most bar of the content area — declared after offlineView and
+         below the splash; fitsSystemWindows keeps it clear of the status bar on every device. -->
     <LinearLayout
         android:id="@+id/offlineBanner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
+        android:fitsSystemWindows="true"
         android:background="@drawable/bg_offline_banner"
         android:gravity="center_vertical"
         android:minHeight="34dp"
