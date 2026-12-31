@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -18,6 +19,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -76,6 +80,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
@@ -116,6 +121,18 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     public static final String ACTION_OPEN_HOME = "com.yejun.rescene.ACTION_OPEN_HOME";
+    /** v1.2.0: opened from the home-screen schedule widget → jumps to the calendar tab. */
+    public static final String ACTION_OPEN_CALENDAR = "com.yejun.rescene.ACTION_OPEN_CALENDAR";
+
+    /** v1.2.0: switches the live site to its calendar tab after the page has loaded. */
+    private static final String CALENDAR_TAB_JS =
+            "(function(){try{if(typeof showTab==='function')showTab('calendar');"
+                    + "var p=document.getElementById('panel-calendar');"
+                    + "if(p){setTimeout(function(){try{p.scrollIntoView({block:'start'});}catch(e){}},80);}"
+                    + "}catch(e){}})();";
+
+    /** v1.2.0: offline banner height (matches @+id/offlineBanner minHeight). */
+    private static final int OFFLINE_BANNER_DP = 34;
 
     private static final String START_URL = "https://ji1313.pythonanywhere.com/";
     private static final String INTERNAL_HOST = "ji1313.pythonanywhere.com";
@@ -431,6 +448,29 @@ public class MainActivity extends Activity {
 
     private FrameLayout fullscreenContainer;
 
+    // v1.2.0: offline banner + offline fallback screen (saved schedule snapshot)
+    private LinearLayout offlineView;
+    private TextView offlineDate;
+    private TextView offlineTodayText;
+    private TextView offlineRow1;
+    private TextView offlineRow2;
+    private TextView offlineRow3;
+    private TextView offlineUpdated;
+    private TextView offlineRetryBtn;
+    private LinearLayout offlineBanner;
+    private TextView offlineBannerRetry;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    /** Last known connectivity (true = site reachable in principle). */
+    private boolean networkOnline = true;
+    /** v1.2.0: one cache-first retry per failed page load before the offline fallback screen. */
+    private boolean triedCacheFallback = false;
+    /** v1.2.0: the screen currently shows cached / saved content because of offline. */
+    private boolean cachedFallbackActive = false;
+    /** v1.2.0: page was loaded while offline → reload automatically when back online. */
+    private boolean loadedWhileOffline = false;
+    /** v1.2.0: open the calendar tab as soon as the next page finishes loading. */
+    private boolean pendingCalendarTab = false;
+
     private ValueCallback<Uri[]> filePathCallback;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -484,6 +524,18 @@ public class MainActivity extends Activity {
         btnBell = findViewById(R.id.btnBell);
         fullscreenContainer = findViewById(R.id.fullscreenContainer);
 
+        // v1.2.0: offline banner + offline fallback screen
+        offlineView = findViewById(R.id.offlineView);
+        offlineDate = findViewById(R.id.offlineDate);
+        offlineTodayText = findViewById(R.id.offlineTodayText);
+        offlineRow1 = findViewById(R.id.offlineRow1);
+        offlineRow2 = findViewById(R.id.offlineRow2);
+        offlineRow3 = findViewById(R.id.offlineRow3);
+        offlineUpdated = findViewById(R.id.offlineUpdated);
+        offlineRetryBtn = findViewById(R.id.offlineRetryBtn);
+        offlineBanner = findViewById(R.id.offlineBanner);
+        offlineBannerRetry = findViewById(R.id.offlineBannerRetry);
+
         darkTheme = prefs.getBoolean(AppPrefs.KEY_DARK, false);
         setupWebView();
         setupListeners();
@@ -493,6 +545,9 @@ public class MainActivity extends Activity {
         // Notifications: channels + morning alarm + 6h updates job (respects user toggles)
         NotificationHelper.ensureChannels(this);
         ScheduleAlarmScheduler.sync(this);
+
+        // v1.2.0: connectivity monitor → online LOAD_DEFAULT / offline LOAD_CACHE_ELSE_NETWORK + banner
+        registerNetworkMonitor();
 
         // v1.0.1: notification buttons (일시정지/재생/종료) are forwarded into the page's audio.
         PlaybackService.setControlListener(new PlaybackService.ControlListener() {
@@ -505,7 +560,9 @@ public class MainActivity extends Activity {
         });
 
         boolean openHome = getIntent() != null && ACTION_OPEN_HOME.equals(getIntent().getAction());
-        if (openHome || savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+        boolean openCalendar = getIntent() != null && ACTION_OPEN_CALENDAR.equals(getIntent().getAction());
+        if (openCalendar) pendingCalendarTab = true;
+        if (openHome || openCalendar || savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(START_URL);
         }
 
@@ -532,9 +589,22 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && ACTION_OPEN_HOME.equals(intent.getAction()) && webView != null) {
+        if (intent == null || webView == null) return;
+        if (ACTION_OPEN_HOME.equals(intent.getAction())) {
             hideError();
             webView.loadUrl(START_URL);
+        } else if (ACTION_OPEN_CALENDAR.equals(intent.getAction())) {
+            hideError();
+            String u = currentUrl;
+            boolean atSiteRoot = !pageLoading && u != null
+                    && (START_URL.equals(u) || ("https://" + INTERNAL_HOST).equals(u));
+            if (atSiteRoot && errorView.getVisibility() != View.VISIBLE
+                    && offlineView.getVisibility() != View.VISIBLE) {
+                showCalendarTab(webView);
+            } else {
+                pendingCalendarTab = true;
+                webView.loadUrl(START_URL);
+            }
         }
     }
 
@@ -552,6 +622,10 @@ public class MainActivity extends Activity {
         // v1.1.0: if an in-app update APK download finished, open the install screen (also resumes
         // automatically after the user comes back from the "install unknown apps" settings page).
         UpdateChecker.resumePendingInstall(this);
+        // v1.2.0: refresh the home-screen schedule widget (only when its cache is stale) and
+        // re-check connectivity in case a callback was missed while paused.
+        try { WidgetUpdater.refreshIfStaleAsync(this); } catch (Exception ignored) {}
+        syncNetworkState();
     }
 
     @Override
@@ -607,6 +681,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         activeSettingsRefresh = null;
         PlaybackService.setControlListener(null);
+        unregisterNetworkMonitor();
         // v1.1.0: only tear the playback service down when the activity is really finishing.
         // On a configuration change / process-lifetime recreation the page keeps playing and the
         // new activity instance re-attaches its ControlListener in onCreate().
@@ -645,11 +720,11 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode(networkOnline ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.1.0");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.2.0");
 
         // v1.0.2 performance: GPU hardware layer, keep the renderer at important priority so it is
         // not deprioritised/backgrounded, and pre-raster offscreen tiles so scrolling does not
@@ -722,6 +797,20 @@ public class MainActivity extends Activity {
                 evaluateTheme(view);
                 injectAudioObserver(view);
                 if (refreshing) endRefresh();
+                // v1.2.0: page came up (live or from cache). Remember whether it is cached/offline
+                // content so the offline banner stays honest, then jump to the calendar if the
+                // widget asked for it.
+                boolean wasCacheRetry = triedCacheFallback;
+                triedCacheFallback = false;
+                hideError();
+                hideOfflineFallback();
+                cachedFallbackActive = wasCacheRetry || !networkOnline;
+                loadedWhileOffline = cachedFallbackActive;
+                updateOfflineBanner();
+                if (pendingCalendarTab) {
+                    pendingCalendarTab = false;
+                    showCalendarTab(view);
+                }
                 updateRefreshEnabled();
             }
 
@@ -738,7 +827,9 @@ public class MainActivity extends Activity {
                 if (request != null && request.isForMainFrame() && request.getUrl() != null) {
                     int code = 0;
                     try { code = error.getErrorCode(); } catch (Exception ignored) {}
-                    showError(request.getUrl().toString(), code);
+                    // v1.2.0: never drop straight to the bare error screen — retry from the WebView
+                    // cache first, then fall back to the saved-schedule offline screen.
+                    handleMainFrameError(request.getUrl().toString(), code);
                 }
             }
 
@@ -987,10 +1078,13 @@ public class MainActivity extends Activity {
             pullIndicator.animate().cancel();
             pullIndicator.setVisibility(View.INVISIBLE);
             errorView.setVisibility(View.GONE);
+            offlineView.setVisibility(View.GONE);
+            triedCacheFallback = false;
             setupWebView();
             applyTheme(darkTheme, true);
             updateBellVisibility();
             updateRefreshEnabled();
+            updateOfflineBanner();
             webView.loadUrl(target);
             Toast.makeText(this, "화면을 다시 불러오고 있어요", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
@@ -1462,6 +1556,256 @@ public class MainActivity extends Activity {
         updateRefreshEnabled();
     }
 
+    // ------------------------------------------------------------------ offline mode (v1.2.0)
+
+    /** True when Android reports an active network with internet capability. */
+    private boolean isNetworkAvailable() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network n = cm.getActiveNetwork();
+            if (n == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /** Online → LOAD_DEFAULT (fresh from server); offline → LOAD_CACHE_ELSE_NETWORK (last cache). */
+    private void applyCacheMode(boolean online) {
+        if (webView == null) return;
+        try {
+            WebSettings s = webView.getSettings();
+            s.setCacheMode(online ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
+        } catch (Exception ignored) {}
+    }
+
+    private void registerNetworkMonitor() {
+        networkOnline = isNetworkAvailable();
+        applyCacheMode(networkOnline);
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { postNetworkState(); }
+                @Override public void onLost(Network network) { postNetworkState(); }
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { postNetworkState(); }
+            };
+            cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterNetworkMonitor() {
+        if (networkCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+        } catch (Exception ignored) {}
+        networkCallback = null;
+    }
+
+    /** Re-reads real connectivity on the main thread and reacts to a change. */
+    private void postNetworkState() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
+                boolean online = isNetworkAvailable();
+                if (online == networkOnline) {
+                    updateOfflineBanner();
+                    return;
+                }
+                onNetworkStateChanged(online);
+            }
+        });
+    }
+
+    private void syncNetworkState() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
+                boolean online = isNetworkAvailable();
+                if (online != networkOnline) onNetworkStateChanged(online);
+                else updateOfflineBanner();
+            }
+        });
+    }
+
+    private void onNetworkStateChanged(boolean online) {
+        boolean was = networkOnline;
+        networkOnline = online;
+        if (!online) {
+            // Offline: cached-first loading from now on + visible status banner.
+            applyCacheMode(false);
+            updateOfflineBanner();
+            return;
+        }
+        applyCacheMode(true);
+        boolean recovering = offlineView.getVisibility() == View.VISIBLE
+                || errorView.getVisibility() == View.VISIBLE
+                || cachedFallbackActive;
+        if (was && !recovering) {
+            updateOfflineBanner();
+            return;
+        }
+        updateOfflineBanner();
+        if (offlineView.getVisibility() == View.VISIBLE || errorView.getVisibility() == View.VISIBLE
+                || cachedFallbackActive || loadedWhileOffline) {
+            reloadFromNetwork();
+        }
+        if (recovering || !was) {
+            try { Toast.makeText(MainActivity.this, "다시 연결됐어요", Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * Main-frame load failure. 1st try: reload once in cache-first mode (the previously visited
+     * site opens instantly). If even the cache is empty → the native offline fallback screen with
+     * the saved schedule snapshot. Never the bare error page while offline.
+     */
+    private void handleMainFrameError(String url, int code) {
+        if (isFinishing()) return;
+        if (url == null || url.startsWith("about:") || url.startsWith("data:")) return;
+        if (!triedCacheFallback) {
+            triedCacheFallback = true;
+            cachedFallbackActive = true;
+            loadedWhileOffline = true;
+            applyCacheMode(false);
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.setProgress(0);
+            updateOfflineBanner();
+            final String retryUrl = url;
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (webView != null && !isFinishing()) webView.loadUrl(retryUrl);
+                    } catch (Exception e) {
+                        showOfflineFallback();
+                    }
+                }
+            });
+            return;
+        }
+        // SSL problems keep the dedicated security message.
+        if (code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) {
+            cachedFallbackActive = false;
+            showError(url, code);
+            return;
+        }
+        showOfflineFallback();
+    }
+
+    /** Native dark-purple offline screen: saved today + upcoming schedule and a reconnect button. */
+    private void showOfflineFallback() {
+        failedUrl = currentUrl != null ? currentUrl : START_URL;
+        pageLoading = false;
+        refreshing = false;
+        hidePullIndicator();
+        forceHidePullIndicator();
+        progressBar.setVisibility(View.GONE);
+        hideSplash();
+        errorView.setVisibility(View.GONE);
+        populateOfflineView();
+        offlineView.setVisibility(View.VISIBLE);
+        cachedFallbackActive = true;
+        loadedWhileOffline = true;
+        updateBellVisibility();
+        updateRefreshEnabled();
+        updateOfflineBanner();
+    }
+
+    private void hideOfflineFallback() {
+        if (offlineView != null && offlineView.getVisibility() == View.VISIBLE) {
+            offlineView.setVisibility(View.GONE);
+            updateBellVisibility();
+        }
+    }
+
+    private void populateOfflineView() {
+        try {
+            WidgetData.Model m = WidgetUpdater.loadOfflineModel(this);
+            offlineDate.setText(m.dateLabel.isEmpty() ? "저장된 리센느 일정" : (m.dateLabel + " · 저장된 리센느 일정"));
+            offlineTodayText.setText(m.todayText);
+            TextView[] rows = {offlineRow1, offlineRow2, offlineRow3};
+            for (int i = 0; i < rows.length; i++) {
+                if (i < m.rows.size()) {
+                    WidgetData.Row r = m.rows.get(i);
+                    rows[i].setText(r.dday + " · " + r.date + "  " + r.title);
+                    rows[i].setVisibility(View.VISIBLE);
+                } else if (i == 0) {
+                    rows[i].setText("다가오는 일정이 없어요");
+                    rows[i].setVisibility(View.VISIBLE);
+                } else {
+                    rows[i].setVisibility(View.GONE);
+                }
+            }
+            String up = m.updatedLabel;
+            offlineUpdated.setText(up == null || up.isEmpty()
+                    ? "앱에 기본 저장된 일정 · 연결되면 최신 일정으로 업데이트돼요"
+                    : up + " · 마지막으로 저장된 일정");
+        } catch (Throwable ignored) {}
+    }
+
+    /** Banner is shown whenever we are offline or showing cached content (not on splash/fullscreen). */
+    private void updateOfflineBanner() {
+        if (offlineBanner == null) return;
+        boolean show = (!networkOnline || cachedFallbackActive)
+                && splashView != null && splashView.getVisibility() != View.VISIBLE
+                && customView == null;
+        try {
+            offlineBanner.setVisibility(show ? View.VISIBLE : View.GONE);
+        } catch (Exception ignored) {}
+        if (webView != null) {
+            try {
+                ViewGroup.LayoutParams lp = webView.getLayoutParams();
+                if (lp instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
+                    int m = show ? dp(OFFLINE_BANNER_DP) : 0;
+                    if (flp.topMargin != m) {
+                        flp.topMargin = m;
+                        webView.setLayoutParams(flp);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    /** Banner "↻ 다시 연결" / offline screen "다시 연결" button. */
+    private void onReconnectClicked() {
+        boolean online = isNetworkAvailable();
+        if (!online) {
+            networkOnline = false;
+            updateOfflineBanner();
+            Toast.makeText(this, "아직 오프라인 상태예요 · 연결된 뒤 다시 눌러 주세요", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        networkOnline = true;
+        reloadFromNetwork();
+    }
+
+    /** Fresh load from the server (online mode), clearing cache-fallback flags and overlays. */
+    private void reloadFromNetwork() {
+        triedCacheFallback = false;
+        cachedFallbackActive = false;
+        loadedWhileOffline = false;
+        applyCacheMode(true);
+        hideError();
+        hideOfflineFallback();
+        progressBar.setVisibility(View.VISIBLE);
+        progressBar.setProgress(0);
+        updateOfflineBanner();
+        String target = (currentUrl != null && currentUrl.startsWith("https://" + INTERNAL_HOST))
+                ? currentUrl : START_URL;
+        try { webView.loadUrl(target); } catch (Exception ignored) {}
+    }
+
+    /** Runs the site's showTab('calendar') after the page is ready (widget card tap). */
+    private void showCalendarTab(WebView view) {
+        try { view.evaluateJavascript(CALENDAR_TAB_JS, null); } catch (Exception ignored) {}
+    }
+
     private String errorReason(int code) {
         switch (code) {
             case WebViewClient.ERROR_HOST_LOOKUP: return "주소를 찾을 수 없어요 (DNS)";
@@ -1494,6 +1838,7 @@ public class MainActivity extends Activity {
         if (webView == null) return;
         boolean enabled = !pageLoading
                 && errorView.getVisibility() != View.VISIBLE
+                && (offlineView == null || offlineView.getVisibility() != View.VISIBLE)
                 && splashView.getVisibility() != View.VISIBLE
                 && customView == null;
         webView.setRefreshEnabled(enabled);
@@ -1502,9 +1847,11 @@ public class MainActivity extends Activity {
     private void updateBellVisibility() {
         if (bellHandle == null) return;
         boolean show = errorView.getVisibility() != View.VISIBLE
+                && (offlineView == null || offlineView.getVisibility() != View.VISIBLE)
                 && splashView.getVisibility() != View.VISIBLE
                 && customView == null;
         bellHandle.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+        updateOfflineBanner();
     }
 
     // ------------------------------------------------------------------ listeners
@@ -1522,6 +1869,22 @@ public class MainActivity extends Activity {
             }
         });
         errorView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {}
+        });
+        // v1.2.0: offline banner + offline screen reconnect buttons
+        offlineRetryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
+                onReconnectClicked();
+            }
+        });
+        offlineBannerRetry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                haptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
+                onReconnectClicked();
+            }
+        });
+        offlineView.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {}
         });
     }

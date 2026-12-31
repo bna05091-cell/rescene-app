@@ -3,6 +3,7 @@ import com.yejun.rescene.MiniJson;
 import com.yejun.rescene.PlaybackLogic;
 import com.yejun.rescene.ReleaseLogic;
 import com.yejun.rescene.ResceneData;
+import com.yejun.rescene.WidgetData;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -214,7 +215,7 @@ public class ResceneDataTest {
             tooLarge = true;
         }
         check(tooLarge, "readAll rejects responses over maxBytes");
-        check(HttpFetcher.UA.contains("RESCENE-App/1.1.0"), "User-Agent reports RESCENE-App/1.1.0");
+        check(HttpFetcher.UA.contains("RESCENE-App/1.2.0"), "User-Agent reports RESCENE-App/1.2.0");
         eq(10000, HttpFetcher.DEFAULT_TIMEOUT_MS, "default timeout is 10s");
 
         System.out.println("[9] PlaybackLogic — MediaSession helpers (v1.1.0)");
@@ -244,6 +245,65 @@ public class ResceneDataTest {
         check(!PlaybackLogic.stateKey(false, "With", "PULSE", 30000, 1000)
                         .equals(PlaybackLogic.stateKey(false, "With", "PULSE", 30000, 2000)),
                 "paused state key includes position");
+
+        System.out.println("[10] WidgetData — home-screen widget / offline snapshot (v1.2.0)");
+        List<WidgetData.Item> snapItems = WidgetData.buildUpcoming(data, null, "2026-12-31", 16);
+        check(snapItems.size() == 16, "buildUpcoming returns maxItems (" + snapItems.size() + ")");
+        eq("2026-12-31", snapItems.get(0).dateKey, "snapshot starts today (KST)");
+        boolean sorted = true;
+        for (int i = 1; i < snapItems.size(); i++) {
+            if (snapItems.get(i).dateKey.compareTo(snapItems.get(i - 1).dateKey) < 0) sorted = false;
+        }
+        check(sorted, "snapshot is sorted by date");
+        eq("2027-01-01", snapItems.get(3).dateKey, "4th item is the next day after 3 today events");
+
+        // Annual recurring dates are synthesized for future years within the horizon
+        List<WidgetData.Item> far = WidgetData.buildUpcoming(data, null, "2027-03-01", 60);
+        boolean hasDebut = false;
+        for (WidgetData.Item it : far) {
+            if ("2027-03-26".equals(it.dateKey) && it.text.contains("데뷔 기념일")) hasDebut = true;
+        }
+        check(hasDebut, "recurring anniversary generated for next year (2027-03-26)");
+
+        // Admin custom_events from /api/load JSON (hidden_default hides that day's defaults)
+        String wLoadJson = "{\"config\":{\"custom_events\":["
+                + "{\"date_key\":\"2027-01-01\",\"title\":\"테스트 일정\",\"time\":\"18:00\",\"tag\":\"⭐\",\"hidden_default\":true}"
+                + "]}}";
+        List<WidgetData.CustomEvent> customs = WidgetData.parseCustomEvents(wLoadJson);
+        eq(1, customs.size(), "parseCustomEvents reads config.custom_events");
+        eq("⭐ 18:00 테스트 일정", customs.get(0).text(), "custom event text mirrors the site");
+        List<WidgetData.Item> customUp = WidgetData.buildUpcoming(data, customs, "2027-01-01", 5);
+        eq("2027-01-01", customUp.get(0).dateKey, "custom day present");
+        eq("⭐ 18:00 테스트 일정", customUp.get(0).text, "hidden_default hides default events, admin event remains");
+        eq("2027-01-02", customUp.get(1).dateKey, "next default day still follows");
+
+        // Snapshot encode/decode round trip
+        String enc = WidgetData.encodeSnapshot(snapItems);
+        List<WidgetData.Item> wDec = WidgetData.decodeSnapshot(enc);
+        eq(snapItems.size(), wDec.size(), "snapshot encode/decode round trip count");
+        eq(snapItems.get(0).text, wDec.get(0).text, "snapshot round trip text");
+        eq(0, WidgetData.decodeSnapshot("garbage\n\t\n2026-1-1\tx").size(), "decoder ignores malformed lines");
+
+        // Widget view model (now = 2026-12-31 12:00 KST)
+        long nowMs = java.time.Instant.parse("2026-12-31T03:00:00Z").toEpochMilli();
+        WidgetData.Model model = WidgetData.buildModel(snapItems, nowMs - 3600_000L, nowMs);
+        eq("12.31 (목)", model.dateLabel, "header date label with weekday");
+        eq("11:00 기준", model.updatedLabel, "updated label same KST day (HH:mm 기준)");
+        check(model.hasToday, "hasToday true on 2026-12-31");
+        check(model.todayText.startsWith("19:00 UP 코노 시즌 2 MC\n") && model.todayText.endsWith(" 외 1건"),
+                "today text = 2 lines + 외 N건 (" + model.todayText.replace("\n", " / ") + ")");
+        eq(3, model.rows.size(), "upcoming rows capped at 3");
+        eq("D-1", model.rows.get(0).dday, "next-day row D-1");
+        eq("01/01 (금)", model.rows.get(0).date, "row date label MM/DD (요일)");
+
+        // Empty today + stale snapshot rollover (items all in the past)
+        WidgetData.Model empty = WidgetData.buildModel(new java.util.ArrayList<WidgetData.Item>(), 0L, nowMs);
+        eq("오늘은 예정된 공식 일정이 없어요", empty.todayText, "empty-today message");
+        eq(0, empty.rows.size(), "no upcoming rows when snapshot is empty");
+        eq("", empty.updatedLabel, "never-updated label is empty");
+        WidgetData.Model rollover = WidgetData.buildModel(snapItems, nowMs, nowMs + 2 * 86400000L);
+        eq("D-1", rollover.rows.get(0).dday, "stale cache recomputes D-day from dateKey (01/02 -> D-1 on 01/01)");
+        eq("12/31 12:00 기준", WidgetData.updatedLabel(nowMs, nowMs + 2 * 86400000L), "older update shows M/d HH:mm 기준");
 
         System.out.println();
         System.out.println("RESULT: " + passed + " passed, " + failed + " failed");

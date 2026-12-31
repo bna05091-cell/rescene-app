@@ -100,6 +100,19 @@
             </intent-filter>
         </receiver>
 
+        <!-- v1.2.0: home-screen RESCENE schedule widget (30-min auto refresh, tap ↻, tap card → calendar tab) -->
+        <receiver
+            android:name=".ScheduleWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/schedule_widget_info" />
+        </receiver>
+
         <!-- ~6h periodic check for new events / notices -->
         <service
             android:name=".UpdatesJobService"

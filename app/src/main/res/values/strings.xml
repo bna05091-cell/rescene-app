@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RESCENE</string>
+
+    <!-- v1.2.0: home-screen schedule widget -->
+    <string name="widget_label">RESCENE 일정</string>
+    <string name="widget_description">리센느 공식 일정 위젯 — 오늘 일정과 다가오는 일정을 홈 화면에 보여줘요.</string>
+    <string name="widget_brand">RESCENE</string>
+    <string name="widget_today">오늘</string>
+    <string name="widget_offline">오프라인</string>
+    <string name="widget_refresh_cd">일정 새로고침</string>
+
+    <!-- v1.2.0: offline mode -->
+    <string name="offline_banner_text">📡 오프라인 상태 · 저장된 화면을 표시 중</string>
+    <string name="offline_banner_retry">↻ 다시 연결</string>
+    <string name="offline_badge">오프라인 모드 · 마지막 저장된 일정 표시 중</string>
+    <string name="offline_subtitle">저장된 리센느 일정</string>
+    <string name="offline_retry">다시 연결</string>
 </resources>

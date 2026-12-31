@@ -31,6 +31,12 @@ public final class AppPrefs {
     public static final String KEY_PENDING_DOWNLOAD_PATH = "pending_update_download_path";
     public static final String KEY_PENDING_APK_INSTALL = "pending_apk_install_path";
 
+    /** v1.2.0: home-screen schedule widget snapshot + refresh bookkeeping. */
+    public static final String KEY_WIDGET_SNAPSHOT = "widget_snapshot";
+    public static final String KEY_WIDGET_UPDATED_AT = "widget_updated_at";
+    public static final String KEY_WIDGET_LAST_ATTEMPT = "widget_last_attempt";
+    public static final String KEY_WIDGET_OFFLINE = "widget_offline";
+
     private AppPrefs() {}
 
     public static SharedPreferences get(Context ctx) {
