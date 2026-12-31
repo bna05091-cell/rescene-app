@@ -218,7 +218,7 @@ public class ResceneDataTest {
             tooLarge = true;
         }
         check(tooLarge, "readAll rejects responses over maxBytes");
-        check(HttpFetcher.UA.contains("RESCENE-App/1.2.1"), "User-Agent reports RESCENE-App/1.2.1");
+        check(HttpFetcher.UA.contains("RESCENE-App/1.2.2"), "User-Agent reports RESCENE-App/1.2.2");
         eq(10000, HttpFetcher.DEFAULT_TIMEOUT_MS, "default timeout is 10s");
 
         System.out.println("[9] PlaybackLogic — MediaSession helpers (v1.1.0)");
@@ -356,6 +356,46 @@ public class ResceneDataTest {
         check(leftovers == null || leftovers.length == 0, "no temp file left behind");
         for (File f : tmpDir.listFiles()) f.delete();
         tmpDir.delete();
+
+        System.out.println();
+        System.out.println("[12] Chromium error-page guards + loadDataWithBaseURL snapshot injection (v1.2.2)");
+        // URL scheme of Chromium's own error page
+        check(OfflineLogic.isChromiumErrorUrl("chrome-error://chromewebdata/"), "chrome-error:// URL is an error page");
+        check(OfflineLogic.isChromiumErrorUrl("chrome://chromewebdata"), "chrome://chromewebdata URL is an error page");
+        check(!OfflineLogic.isChromiumErrorUrl("https://ji1313.pythonanywhere.com/"), "live site URL is not an error page");
+        check(!OfflineLogic.isChromiumErrorUrl(null), "null URL is not an error page");
+        // Title of Chromium's error page (Korean + English)
+        check(OfflineLogic.isChromiumErrorTitle("웹페이지를 사용할 수 없음"), "Korean error title detected");
+        check(OfflineLogic.isChromiumErrorTitle("웹 페이지를 사용할 수 없음"), "Korean error title (spaced) detected");
+        check(OfflineLogic.isChromiumErrorTitle("Webpage not available"), "English error title detected");
+        check(OfflineLogic.isChromiumErrorTitle("This site can’t be reached"), "Chrome 'can’t be reached' title detected");
+        check(OfflineLogic.isChromiumErrorTitle("ERR_INTERNET_DISCONNECTED"), "ERR_ title detected");
+        check(!OfflineLogic.isChromiumErrorTitle("RESCENE · PULSE — 리센느 팬 아카이브"), "live site title is not an error title");
+        check(!OfflineLogic.isChromiumErrorTitle(""), "empty title is not an error title");
+        check(!OfflineLogic.isChromiumErrorTitle(null), "null title is not an error title");
+        // Body text of Chromium's error page
+        check(OfflineLogic.looksLikeChromiumErrorBody("웹페이지를 사용할 수 없음\n다음 이유로 https://ji1313.pythonanywhere.com/의 웹페이지를 로드할 수 없습니다.\nnet::ERR_INTERNET_DISCONNECTED"),
+                "Chromium error page body detected (ERR_)");
+        check(OfflineLogic.looksLikeChromiumErrorBody("Webpage not available net::ERR_NAME_NOT_RESOLVED"), "English error body detected");
+        check(!OfflineLogic.looksLikeChromiumErrorBody("오늘의 리센느 일정 12/31 뮤직뱅크"), "normal short page text is not an error body");
+        check(!OfflineLogic.looksLikeChromiumErrorBody(html), "real 823KB homepage HTML body is not flagged by the short-body rule");
+        check(!OfflineLogic.looksLikeChromiumErrorBody("ERR_" + "가".repeat(5000)), "long page that merely mentions ERR_ is not flagged");
+        check(!OfflineLogic.looksLikeChromiumErrorBody(null), "null body is not an error body");
+        // The snapshot is injected with loadDataWithBaseURL(savedUrl, html, "text/html", "UTF-8", savedUrl):
+        // the string read back must be the full HTML with its inline script + site title intact.
+        File injDir = Files.createTempDirectory("rescene-inject").toFile();
+        String snapshotUrl = "https://ji1313.pythonanywhere.com/";
+        check(OfflinePageStore.save(injDir, html), "snapshot saved for loadDataWithBaseURL injection");
+        String injected = OfflinePageStore.read(injDir);
+        check(injected != null && injected.equals(html), "injected snapshot string equals the saved HTML");
+        check(injected != null && injected.contains("<title>RESCENE"), "snapshot keeps the site title for the title guard");
+        check(injected != null && injected.contains("<!DOCTYPE html") || (injected != null && injected.contains("<!doctype html")),
+                "snapshot keeps its doctype");
+        check(OfflineLogic.isCacheablePageUrl(snapshotUrl, host), "base/history URL is the real site origin");
+        check(!OfflineLogic.isChromiumErrorTitle("RESCENE · PULSE — 리센느 팬 아카이브"), "snapshot page title passes the error-title guard");
+        check(!OfflineLogic.looksLikeChromiumErrorBody(injected), "snapshot page body passes the error-body guard");
+        for (File f : injDir.listFiles()) f.delete();
+        injDir.delete();
 
         System.out.println();
         System.out.println("RESULT: " + passed + " passed, " + failed + " failed");

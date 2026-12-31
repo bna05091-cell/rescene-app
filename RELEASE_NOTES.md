@@ -1,3 +1,32 @@
+# RESCENE App v1.2.2 (Android APK — 오프라인 오류 근본 해결 · loadDataWithBaseURL)
+
+리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.
+**v1.2.1에서도 오프라인일 때 안드로이드 기본 오류 화면(`웹페이지를 사용할 수 없음` / `net::ERR_INTERNET_DISCONNECTED`)이 다시 뜨던 문제를 근본적으로 고친 버전**입니다.
+기존 기능(위젯·오늘 일정 알림·새 소식 알림·백그라운드 재생·MediaSession·갤러리 저장·앱 내 업데이트 팝업)은 그대로입니다.
+
+## 다운로드
+- `RESCENE-App-v1.2.2.apk` (debug 서명 — Android 7.0+ / minSdk 24 · **versionCode 7** · versionName `1.2.2`)
+- v1.1.0·v1.2.0·v1.2.1과 **같은 서명 키**입니다 → 기존 앱 위에 덮어쓰기 업데이트(삭제 불필요).
+- SHA-256: `f1406db4ea9d47305a41aed2be9f3cd22e3faeae1f2d149bd0840947298a77ba` (469,461 bytes)
+
+## 🐞 v1.2.1에서도 뚫린 이유
+1. **타이밍 버그**: `onReceivedError` → 스냅샷 재시도 후 Chromium이 오류 페이지(`chrome-error://chromewebdata`)를 그리며 `onPageStarted`를 다시 호출하면 `mainFrameFailed`가 `false`로 리셋되고, 이어지는 `onPageFinished`에서 `isInternalUrl(url)`이 통과해 **WebView가 다시 보이고 `offlineEvidence`까지 `false`로 꺼져 배너가 사라졌습니다**.
+2. **`shouldInterceptRequest` 의존**: 일부 WebView 버전·타이밍에서 메인 프레임 인터셉트가 실패하면 다시 네트워크 경로로 떨어져 같은 오류 페이지가 나왔습니다.
+
+## ✅ v1.2.2 변경 사항
+- **`loadDataWithBaseURL` 직접 주입**: 저장된 HTML(`filesDir/offline_page.html`)을 `webView.loadDataWithBaseURL(savedUrl, html, "text/html", "UTF-8", savedUrl)`로 바로 넣습니다. **네트워크 요청 0회** → `ERR_INTERNET_DISCONNECTED` 원천 차단. `baseUrl`·`historyUrl`이 실제 사이트 주소라 origin·localStorage·상대경로·뒤로가기가 그대로 동작합니다. `shouldInterceptRequest` 오버라이드 삭제.
+- **오류 페이지 이중 차단 가드**:
+  - `onPageStarted`: `chrome-error://` URL·오프라인 스냅샷 로드·오프라인 폴백 화면 표시 중에는 `mainFrameFailed`를 리셋하지 않음(온라인 재시도는 `loadUrl` 직전에 직접 초기화).
+  - `onPageFinished`: ① URL이 `chrome-error://`/`chrome://chromewebdata`, ② `view.getTitle()`이 `웹페이지를 사용할 수 없음`/`Webpage not available`/`This site can't be reached`, ③ JS 평가로 `document.body.innerText`(4,000자 이하)에 `ERR_`/`웹페이지를 사용할 수 없음`이 보이면 **절대 `View.VISIBLE` 하지 않고** 즉시 WebView를 숨기고 `showOfflineFallback()` + 배너 ON. 스냅샷 로드는 `lastLoadFromSnapshot`으로 명확히 구분하며, 오류 페이지가 아님이 확인된 뒤에만 WebView를 보여 줍니다.
+  - 스냅샷 로컬 로드가 3.5초 안에 끝나지 않으면 오프라인 일정 화면으로 폴백(워치독).
+- **버전 표시**: 오프라인 배너와 오프라인 일정 화면 하단에 설치된 앱 버전(`v1.2.2`)을 아주 작게 표시(`BuildConfig.VERSION_NAME`).
+- **당겨서 새로고침**: 스냅샷/오프라인 화면 위에서 당기면 페이지를 다시 로드하지 않고 재연결을 시도.
+- `ConnectivityManager`가 오프라인인 동안에는 내부 URL의 `onPageFinished`를 라이브 성공으로 처리하지 않음(배너가 실수로 꺼지지 않음).
+- UA `RESCENE-App/1.2.2`(HttpFetcher) · `RESCENEApp/1.2.2`(WebView) · `versionCode 7` · `versionName "1.2.2"`
+- JVM 단위 테스트 25개 추가 — **180 passed / 0 failed**
+
+---
+
 # RESCENE App v1.2.1 (Android APK — 오프라인 핫픽스)
 
 리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.

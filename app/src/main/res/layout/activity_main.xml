@@ -278,6 +278,17 @@
             android:textColor="#1A1235"
             android:textSize="14sp"
             android:textStyle="bold" />
+
+        <!-- v1.2.2: installed build shown in tiny text so the update can be confirmed at a glance -->
+        <TextView
+            android:id="@+id/offlineVersion"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:includeFontPadding="false"
+            android:text="v1.2.2"
+            android:textColor="#8E84B8"
+            android:textSize="10sp" />
     </LinearLayout>
 
     <!-- v1.2.0: native offline banner (over the cached site / error / fallback screens)
@@ -310,6 +321,17 @@
             android:text="@string/offline_banner_text"
             android:textColor="#FFD98A"
             android:textSize="11.5sp" />
+
+        <!-- v1.2.2: tiny installed-build tag in the offline banner -->
+        <TextView
+            android:id="@+id/offlineBannerVersion"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:includeFontPadding="false"
+            android:text="v1.2.2"
+            android:textColor="#B9AEE0"
+            android:textSize="9.5sp" />
 
         <TextView
             android:id="@+id/offlineBannerRetry"

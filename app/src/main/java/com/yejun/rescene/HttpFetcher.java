@@ -17,7 +17,7 @@ public final class HttpFetcher {
     public static final String RELEASES_API = "https://api.github.com/repos/bna05091-cell/rescene-app/releases/latest";
     public static final String RELEASES_PAGE = "https://github.com/bna05091-cell/rescene-app/releases/latest";
 
-    public static final String UA = "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.1";
+    public static final String UA = "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.2";
 
     /** v1.1.0: generous 10s default (the site is ~540KB raw / ~120KB gzipped). */
     public static final int DEFAULT_TIMEOUT_MS = 10000;
