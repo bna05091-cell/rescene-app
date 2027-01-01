@@ -6,6 +6,7 @@ import com.yejun.rescene.PlaybackLogic;
 import com.yejun.rescene.ReleaseLogic;
 import com.yejun.rescene.ResceneData;
 import com.yejun.rescene.WidgetData;
+import com.yejun.rescene.WidgetLogic;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -218,7 +219,7 @@ public class ResceneDataTest {
             tooLarge = true;
         }
         check(tooLarge, "readAll rejects responses over maxBytes");
-        check(HttpFetcher.UA.contains("RESCENE-App/1.2.2"), "User-Agent reports RESCENE-App/1.2.2");
+        check(HttpFetcher.UA.contains("RESCENE-App/1.2.3"), "User-Agent reports RESCENE-App/1.2.3");
         eq(10000, HttpFetcher.DEFAULT_TIMEOUT_MS, "default timeout is 10s");
 
         System.out.println("[9] PlaybackLogic — MediaSession helpers (v1.1.0)");
@@ -396,6 +397,70 @@ public class ResceneDataTest {
         check(!OfflineLogic.looksLikeChromiumErrorBody(injected), "snapshot page body passes the error-body guard");
         for (File f : injDir.listFiles()) f.delete();
         injDir.delete();
+
+        System.out.println();
+        System.out.println("[13] WidgetLogic — widget offline tag is device connectivity only (v1.2.3)");
+        // Core regression: a failed fetch while the phone is ONLINE must never become "오프라인".
+        eq(WidgetLogic.RESULT_FAILED_ONLINE, WidgetLogic.classifyRefresh(false, true),
+                "fetch failed + device online -> RESULT_FAILED_ONLINE (not offline)");
+        eq(WidgetLogic.RESULT_OFFLINE, WidgetLogic.classifyRefresh(false, false),
+                "fetch failed + device offline -> RESULT_OFFLINE");
+        eq(WidgetLogic.RESULT_OK, WidgetLogic.classifyRefresh(true, true),
+                "fetch ok + device online -> RESULT_OK");
+        eq(WidgetLogic.RESULT_OK, WidgetLogic.classifyRefresh(true, false),
+                "fetch ok even if connectivity raced -> RESULT_OK");
+        check(!WidgetLogic.shouldShowOfflineTag(true), "online device never shows the 오프라인 tag");
+        check(WidgetLogic.shouldShowOfflineTag(false), "offline device shows the 오프라인 tag");
+        check(!WidgetLogic.shouldPersistOffline(WidgetLogic.RESULT_OK), "success clears the offline flag");
+        check(!WidgetLogic.shouldPersistOffline(WidgetLogic.RESULT_FAILED_ONLINE),
+                "failed request while online clears the offline flag (stale flag never sticks)");
+        check(WidgetLogic.shouldPersistOffline(WidgetLogic.RESULT_OFFLINE),
+                "genuine offline failure persists the offline flag");
+        check(WidgetLogic.isTransientFailure(WidgetLogic.RESULT_FAILED_ONLINE), "online failure is transient");
+        check(!WidgetLogic.isTransientFailure(WidgetLogic.RESULT_OFFLINE), "offline failure is not transient");
+        check(!WidgetLogic.isTransientFailure(WidgetLogic.RESULT_OK), "success is not a failure");
+        // One fast retry only (slow timeouts are not retried; offline is not retried).
+        check(WidgetLogic.shouldRetryFetch(true, 0, 800L), "fast failure while online retries once");
+        check(WidgetLogic.shouldRetryFetch(true, 0, 4999L), "just under 5s still retries");
+        check(!WidgetLogic.shouldRetryFetch(true, 0, 5000L), "full timeout is not retried");
+        check(!WidgetLogic.shouldRetryFetch(true, 1, 100L), "only one retry (attempt 1 stops)");
+        check(!WidgetLogic.shouldRetryFetch(false, 0, 100L), "offline does not retry");
+        check(!WidgetLogic.shouldRetryFetch(true, 0, -1L), "negative elapsed does not retry");
+        // Toast wording: "오프라인" only when truly offline.
+        eq("일정을 새로고침했어요", WidgetLogic.refreshToast(WidgetLogic.RESULT_OK), "ok toast");
+        check(WidgetLogic.refreshToast(WidgetLogic.RESULT_OFFLINE).contains("오프라인"),
+                "offline toast says 오프라인");
+        check(!WidgetLogic.refreshToast(WidgetLogic.RESULT_FAILED_ONLINE).contains("오프라인"),
+                "online failure toast never says 오프라인");
+        check(WidgetLogic.refreshToast(WidgetLogic.RESULT_FAILED_ONLINE).contains("저장된 일정"),
+                "online failure toast says the saved schedule is shown");
+        check(WidgetLogic.refreshToast(WidgetLogic.RESULT_OFFLINE).contains("저장된 일정"),
+                "offline toast says the saved schedule is shown");
+        // App resume / network regain rules
+        long wNow = 1_000_000_000_000L;
+        check(!WidgetLogic.shouldRefreshOnResume(false, true, 0L, wNow, 180000L),
+                "resume while offline does not fetch");
+        check(WidgetLogic.shouldRefreshOnResume(true, true, wNow - 30000L, wNow, 180000L),
+                "resume online with a leftover offline flag refreshes despite the 3-min gate");
+        check(!WidgetLogic.shouldRefreshOnResume(true, false, wNow - 30000L, wNow, 180000L),
+                "resume online, fresh attempt -> no refetch");
+        check(WidgetLogic.shouldRefreshOnResume(true, false, wNow - 180000L, wNow, 180000L),
+                "resume online after the interval -> refetch");
+        check(WidgetLogic.shouldRefreshOnResume(true, false, 0L, wNow, 180000L),
+                "never attempted -> refetch on resume");
+        check(WidgetLogic.shouldRefreshOnResume(true, false, wNow + 5000L, wNow, 180000L),
+                "clock moved backwards -> refetch rather than lock out");
+        check(WidgetLogic.shouldRefreshOnNetworkAvailable(0L, wNow, 60000L),
+                "first network-available trigger refreshes");
+        check(!WidgetLogic.shouldRefreshOnNetworkAvailable(wNow - 30000L, wNow, 60000L),
+                "network-available trigger throttled within 60s");
+        check(WidgetLogic.shouldRefreshOnNetworkAvailable(wNow - 60000L, wNow, 60000L),
+                "network-available trigger allowed after 60s");
+        // Live HTML: the real homepage parses → online refresh is OK and the tag is hidden.
+        boolean liveParses = ResceneData.parseEvents(html) != null;
+        eq(WidgetLogic.RESULT_OK, WidgetLogic.classifyRefresh(liveParses, true),
+                "live homepage HTML with online device -> RESULT_OK");
+        check(!WidgetLogic.shouldShowOfflineTag(true), "online device with live HTML has no 오프라인 tag");
 
         System.out.println();
         System.out.println("RESULT: " + passed + " passed, " + failed + " failed");

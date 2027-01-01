@@ -1,3 +1,36 @@
+# RESCENE App v1.2.3 (Android APK — 위젯 "오프라인" 오표시 수정)
+
+리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.
+**온라인인데도 홈 화면 일정 위젯에 `오프라인`이라고 뜨던 문제를 고친 버전**입니다.
+v1.2.2의 오프라인 WebView 근본 수정(`loadDataWithBaseURL` + 오류 페이지 이중 가드)과 기존 기능은 그대로입니다.
+
+## 다운로드
+- `RESCENE-App-v1.2.3.apk` (debug 서명 — Android 7.0+ / minSdk 24 · **versionCode 8** · versionName `1.2.3`)
+- v1.1.0·v1.2.0·v1.2.1·v1.2.2와 **같은 서명 키**입니다 → 기존 앱 위에 덮어쓰기 업데이트(삭제 불필요).
+- SHA-256: `5edf9fcb2e74bc3da3d1c7068f4a2516e97b7fb6dd4e4b04fe07df20c6216f37` (471,565 bytes)
+
+## 🐞 원인 — "오프라인" 태그가 기기 연결 상태가 아니라 '마지막 요청 실패'였다
+1. `WidgetUpdater.refreshSync()`가 위젯의 `오프라인` 플래그(`KEY_WIDGET_OFFLINE`)를 쓰는 유일한 곳인데, 홈페이지·`/api/load` 요청이 **어떤 이유로든 실패하면 무조건 `true`**로 저장했고 `buildRemoteViews()`는 그 플래그만 보고 태그를 표시했습니다. 즉 태그의 의미가 "기기 오프라인"이 아니라 "위젯의 마지막 HTTP 요청 실패"였습니다.
+2. 그래서 온라인인 폰에서도 ▸30분 주기 갱신이 Doze에서 깨어난 직후 라디오가 아직 연결되기 전에 돌 때 ▸Wi‑Fi↔모바일 전환 순간 ▸데이터 절약/백그라운드 데이터 제한으로 앱의 백그라운드 요청이 막힐 때 ▸1Mbps로 제한된 회선에서 홈페이지(~190KB gzip)가 5초 연결·7초 읽기 타임아웃을 넘길 때 ▸일시적인 서버 오류·HTML 구조 변화로 파싱이 실패할 때 — 한 번만 실패해도 위젯이 `오프라인`으로 바뀌었습니다.
+3. **되돌아올 계기 부재**: 위젯은 네트워크가 다시 잡히는 이벤트를 듣지 않았고, 30분 주기 갱신·↻ 탭·앱 `onResume`의 `refreshIfStaleAsync`(마지막 시도로부터 3분이 안 됐으면 건너뜀)뿐이었습니다. 특히 앱을 온라인으로 열어 사이트 페이지가 정상 로드돼도 위젯의 오프라인 플래그를 지우거나 위젯을 갱신하지 않아, 오래된 `오프라인` 태그가 계속 남았습니다.
+4. ↻ 탭 토스트도 요청 실패를 전부 `오프라인 상태예요 · 저장된 일정을 표시해요`로 뭉뚱그렸습니다.
+
+## ✅ v1.2.3 변경 사항
+- **`WidgetLogic.java` 신규 (순수 Java)**: `classifyRefresh(fetchOk, deviceOnline)` → `RESULT_OK` / `RESULT_OFFLINE`(기기 오프라인) / `RESULT_FAILED_ONLINE`(온라인인데 요청 실패). `shouldShowOfflineTag(deviceOnlineNow)`는 **기기가 지금 오프라인일 때만** true — 실패 이력 플래그는 표시에 쓰지 않습니다.
+- **표시 규칙 수정**: `buildRemoteViews()`의 `오프라인` 태그는 `ConnectivityManager`의 현재 연결 상태(`NET_CAPABILITY_INTERNET`, `VALIDATED`는 일부러 요구하지 않음 — 통신사·캡티브 포털 환경에서 `VALIDATED`가 false로 남아 생기는 오탐 방지)만으로 결정합니다. 연결 상태를 판별할 수 없는 예외 상황에서는 오프라인으로 단정하지 않습니다.
+- **실패 처리 구분**: `refreshSync()`가 이제 결과 코드를 돌려줍니다. 기기 오프라인이면 네트워크 시도 없이 `RESULT_OFFLINE`으로 저장·표시하고, 온라인인데 실패하면 오프라인 플래그를 **지우고**(`RESULT_FAILED_ONLINE`) 저장된 일정만 그대로 표시합니다.
+- **재시도·타임아웃 개선**: 연결 6초·읽기 9초(+`/api/load`는 5초·6초)로 여유 확보, 온라인 상태에서 5초 안에 빠르게 실패하면 0.5초 뒤 **1회만** 재시도(`shouldRetryFetch`).
+- **복구 경로 3개 추가**:
+  - 네트워크 복구 트리거: API 26+는 `ConnectivityManager.registerNetworkCallback(NetworkRequest, PendingIntent)`로 `ACTION_NETWORK_AVAILABLE` 브로드캐스트를 받아 자동 갱신(등록은 위젯 업데이트 시 갱신, 재부팅 후 `BootReceiver`가 재등록, 60초 스로틀). API 24~25는 매니페스트 `CONNECTIVITY_CHANGE` 수신.
+  - 앱 리줌: `refreshIfStaleAsync`가 온라인이면 남은 오프라인 플래그를 즉시 지우고 위젯을 다시 그린 뒤, 오프라인 플래그가 있었거나 3분이 지났으면 새로고침합니다.
+  - 앱에서 사이트 페이지가 실제로 로드되면(`finalizePageSuccess`) `onLivePageLoaded`가 오프라인 플래그를 즉시 해제하고, 스냅샷이 15분보다 오래됐으면 갱신합니다. 앱이 온라인으로 전환될 때(`onNetworkStateChanged`)도 위젯을 갱신합니다.
+- **토스트 구분**: ↻ 탭 시 성공 `일정을 새로고침했어요` / 진짜 오프라인 `오프라인 상태예요 · 저장된 일정을 표시해요` / 온라인인데 서버 실패 `서버에 연결하지 못했어요 · 저장된 일정을 표시해요`.
+- v1.2.2 오프라인 WebView 수정(`loadDataWithBaseURL` + 3중 가드)은 변경 없음.
+- UA `RESCENE-App/1.2.3`(HttpFetcher) · `RESCENEApp/1.2.3`(WebView) · `versionCode 8` · `versionName "1.2.3"`
+- JVM 단위 테스트 34개 추가 — **214 passed / 0 failed**
+
+---
+
 # RESCENE App v1.2.2 (Android APK — 오프라인 오류 근본 해결 · loadDataWithBaseURL)
 
 리센느 팬 아카이브(`https://ji1313.pythonanywhere.com/`) 전용 안드로이드 앱입니다.

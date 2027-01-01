@@ -3,7 +3,7 @@
 `https://ji1313.pythonanywhere.com/` (RESCENE · PULSE 리센느 팬 아카이브)를 전용 앱처럼 열어 주는 안드로이드 WebView 앱입니다. 브라우저 주소창 없이 사이트가 화면을 꽉 채우고, 사이트의 라이트/다크 테마에 맞춰 상태바 색까지 자동으로 바뀝니다.
 
 - **패키지명**: `com.yejun.rescene`
-- **버전**: `versionCode 7` · `versionName "1.2.2"`
+- **버전**: `versionCode 8` · `versionName "1.2.3"`
 - **앱 이름 / 아이콘**: `RESCENE` · 커스텀 날개 로고 (어댑티브 아이콘 포함)
 - **최소 사양**: Android 7.0 (API 24) 이상 · `compileSdk / targetSdk 34`
 - **외부 라이브러리 없음**: 순수 Android framework (WebView, MediaSession, Notification, AlarmManager, JobScheduler, DownloadManager, HttpURLConnection)
@@ -12,8 +12,8 @@
 
 | 기능 | 설명 |
 | --- | --- |
-| **홈 화면 일정 위젯 (v1.2.0)** | 홈 화면에 추가하는 카드형(4×3, 리사이즈 가능) RESCENE 일정 위젯. 다크·보라/골드 테마에 `RESCENE` 헤더·오늘 날짜·새로고침(↻) 버튼을 갖췄고, **오늘(KST) 일정**을 맨 위 `오늘` 배지로 강조한 뒤 **다가오는 일정 3건**을 `D-N · MM/DD(요일) · 제목`으로 보여줍니다. 데이터는 홈페이지의 `FIXED_EVENTS`/`RECURRING_EVENTS`와 `/api/load`의 `config.custom_events`를 합쳐 사이트 달력과 같은 순서로 계산하며, 30분마다 자동 갱신 + 앱을 열 때/돌아올 때도 갱신합니다. `SharedPreferences`에 마지막 일정을 캐시해 **오프라인에서도 저장된 일정**을 보여 주고, 새로고침이 실패하면 헤더에 작은 `오프라인` 태그를 남깁니다. 위젯 본문을 탭하면 앱이 열리며 **일정(달력) 탭**으로 이동합니다. |
-| **오프라인 모드 (v1.2.2 근본 해결)** | 서버가 홈페이지를 `Cache-Control: no-store`로 보내 WebView 캐시에는 페이지가 남지 않습니다. 그래서 온라인으로 페이지를 불러오면 앱이 그 HTML을 내부 저장소 `filesDir/offline_page.html`에 직접 저장(`OfflinePageStore`, 10분 지나면 다시 받음)해 두고, 오프라인 시작·로드 실패 시 **`webView.loadDataWithBaseURL(저장된 사이트 URL, HTML, "text/html", "UTF-8", 같은 URL)`로 직접 주입**합니다(네트워크 요청 0회 → `ERR_INTERNET_DISCONNECTED` 원천 차단, 실제 origin·localStorage·상대경로·뒤로가기 유지). 실패한 로드는 WebView를 즉시 숨기고, `onPageStarted`(chrome-error:// 가드) + `onPageFinished`(URL·제목·`document.body.innerText`의 `ERR_`/`웹페이지를 사용할 수 없음` 검사) 이중 가드로 Chromium 오류 화면은 단 1프레임도 보이지 않습니다. 스냅샷이 없으면 **다크·보라 테마 오프라인 일정 화면**(`SharedPreferences` 캐시, 첫 설치라면 `assets/offline_schedule.txt`)을 바로 보여 줍니다. 상단 **`📡 오프라인 상태 · 저장된 화면을 표시 중` + `↻ 다시 연결` 네이티브 배너**와 오프라인 일정 화면 하단에 설치된 앱 버전(`v1.2.2`)이 작게 표시됩니다. 다시 연결되면 배너가 자동으로 사라지며 최신 페이지로 자동 새로고침됩니다. |
+| **홈 화면 일정 위젯 (v1.2.0)** | 홈 화면에 추가하는 카드형(4×3, 리사이즈 가능) RESCENE 일정 위젯. 다크·보라/골드 테마에 `RESCENE` 헤더·오늘 날짜·새로고침(↻) 버튼을 갖췄고, **오늘(KST) 일정**을 맨 위 `오늘` 배지로 강조한 뒤 **다가오는 일정 3건**을 `D-N · MM/DD(요일) · 제목`으로 보여줍니다. 데이터는 홈페이지의 `FIXED_EVENTS`/`RECURRING_EVENTS`와 `/api/load`의 `config.custom_events`를 합쳐 사이트 달력과 같은 순서로 계산하며, 30분마다 자동 갱신 + 앱을 열 때/돌아올 때도 갱신합니다. `SharedPreferences`에 마지막 일정을 캐시해 **오프라인에서도 저장된 일정**을 보여 줍니다. **v1.2.3**: 헤더의 작은 `오프라인` 태그는 **기기 자체가 정말 네트워크에 연결돼 있지 않을 때만**(`ConnectivityManager`의 `NET_CAPABILITY_INTERNET`, `VALIDATED` 불요) 표시합니다 — 온라인인데 요청이 실패(타임아웃·서버 오류·백그라운드 데이터 제한)한 경우는 오프라인으로 표시하지 않고 저장된 일정과 `HH:mm 기준` 시각만 유지하며, 빠른 실패는 1회 즉시 재시도합니다. 네트워크가 다시 잡히면(`ConnectivityManager` PendingIntent 콜백, API 26+ / API 24~25는 `CONNECTIVITY_CHANGE`) 30분을 기다리지 않고 자동 새로고침되고, 앱을 온라인으로 열어 페이지가 뜨면 남아 있던 오프라인 표시가 즉시 지워집니다. 위젯 본문을 탭하면 앱이 열리며 **일정(달력) 탭**으로 이동합니다. |
+| **오프라인 모드 (v1.2.2 근본 해결)** | 서버가 홈페이지를 `Cache-Control: no-store`로 보내 WebView 캐시에는 페이지가 남지 않습니다. 그래서 온라인으로 페이지를 불러오면 앱이 그 HTML을 내부 저장소 `filesDir/offline_page.html`에 직접 저장(`OfflinePageStore`, 10분 지나면 다시 받음)해 두고, 오프라인 시작·로드 실패 시 **`webView.loadDataWithBaseURL(저장된 사이트 URL, HTML, "text/html", "UTF-8", 같은 URL)`로 직접 주입**합니다(네트워크 요청 0회 → `ERR_INTERNET_DISCONNECTED` 원천 차단, 실제 origin·localStorage·상대경로·뒤로가기 유지). 실패한 로드는 WebView를 즉시 숨기고, `onPageStarted`(chrome-error:// 가드) + `onPageFinished`(URL·제목·`document.body.innerText`의 `ERR_`/`웹페이지를 사용할 수 없음` 검사) 이중 가드로 Chromium 오류 화면은 단 1프레임도 보이지 않습니다. 스냅샷이 없으면 **다크·보라 테마 오프라인 일정 화면**(`SharedPreferences` 캐시, 첫 설치라면 `assets/offline_schedule.txt`)을 바로 보여 줍니다. 상단 **`📡 오프라인 상태 · 저장된 화면을 표시 중` + `↻ 다시 연결` 네이티브 배너**와 오프라인 일정 화면 하단에 설치된 앱 버전(`v1.2.3`)이 작게 표시됩니다. 다시 연결되면 배너가 자동으로 사라지며 최신 페이지로 자동 새로고침됩니다. |
 | **전용 앱 화면** | WebView가 화면 전체를 채우고 상단 주소창·툴바가 없습니다. 사이트 헤더의 🌙/☀️ 테마 전환을 감지해 상태바·내비게이션 바 색과 아이콘 밝기를 즉시 맞춥니다. |
 | **부드러운 시작 화면** | 날개 로고 스플래시가 뜬 뒤 첫 화면이 준비되면 자연스럽게 사라집니다. |
 | **WebView 설정** | JavaScript · DOM Storage · Database · 쿠키/세션 영구 유지(`CookieManager.setAcceptCookie`, `flush()`), `mediaPlaybackRequiresUserGesture=false`(배경음악 `bgm.mp3` 재생), `MIXED_CONTENT_NEVER_ALLOW`(사이트·아케이드 전수 확인 결과 `http://` 리소스 0건), 파일 업로드(`onShowFileChooser`, 다중 선택 지원). |
@@ -36,7 +36,7 @@
 
 ## 📲 설치 방법
 
-1. `RESCENE-App-v1.2.2.apk`를 폰으로 다운로드합니다.
+1. `RESCENE-App-v1.2.3.apk`를 폰으로 다운로드합니다.
 2. 파일을 탭 → **출처를 알 수 없는 앱 허용** → **설치**.
 3. 홈 화면의 **RESCENE** 아이콘을 엽니다.
 4. 첫 실행 때 뜨는 알림 권한을 허용하면 매일 아침 일정 알림과 새 소식 알림을 받을 수 있습니다.
@@ -60,7 +60,8 @@ GRADLE_USER_HOME=/workspace/.tmp/gradle-home \
 - `PlaybackLogic.java` — v1.1.0 MediaSession 헬퍼(위치 보정·속도·시크 명령 왕복·메타데이터/상태 중복 방지 키)
 - `OfflineLogic.java` — v1.2.1 오프라인 스냅샷 규칙(캐시 가능한 페이지 URL 판별, HTML 문서 검사, 10분 갱신 규칙, 스냅샷 1회 재시도 조건, 배너 표시 규칙) + v1.2.2 Chromium 오류 페이지 판별(`isChromiumErrorUrl`·`isChromiumErrorTitle`·`looksLikeChromiumErrorBody`)
 - `OfflinePageStore.java` — v1.2.1 `filesDir/offline_page.html` 원자적 저장·읽기(임시 파일 → rename, 크기 가드 2KB~4MB)
-- `HttpFetcher.java` — v1.1.0 gzip 해제(`maybeGunzip`)·`readAll`·`getBytes`, v1.2.1 Cookie 헤더 오버로드·UA `RESCENE-App/1.2.2`, 10초 타임아웃
+- `HttpFetcher.java` — v1.1.0 gzip 해제(`maybeGunzip`)·`readAll`·`getBytes`, v1.2.1 Cookie 헤더 오버로드·UA `RESCENE-App/1.2.3`, 10초 타임아웃
+- `WidgetLogic.java` — v1.2.3 위젯 온라인/오프라인 판정 규칙(요청 실패 vs 진짜 오프라인 구분, 오프라인 태그 표시 조건, 빠른 실패 1회 재시도, 앱 리줌·네트워크 복구 시 재시도 주기, ↻ 토스트 문구)
 - `PlaybackService.java` — v1.0.1 백그라운드 재생 Foreground Service + v1.1.0 네이티브 `MediaSession`(MediaMetadata·PlaybackState·콜백)
 - `UpdateChecker.java` / `ApkFileProvider.java` — v1.1.0 `DownloadManager` 앱 내 APK 다운로드 + `content://` 설치 화면 호출, 브라우저 폴백
 - `MainActivity.java` — v1.0.2 성능 최적화 유지 + v1.1.0 `DownloadListener`(사진 저장)·렌더러 크래시 복구·다크 다이얼로그·햅틱·`MediaSession` 시크 연결

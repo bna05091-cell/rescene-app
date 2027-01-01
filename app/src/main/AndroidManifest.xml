@@ -107,6 +107,8 @@
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <!-- v1.2.3: API 24-25 only (API 26+ gets the PendingIntent network callback instead) -->
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

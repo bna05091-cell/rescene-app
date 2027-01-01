@@ -834,7 +834,7 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSupportZoom(true);
-        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.2.2");
+        s.setUserAgentString(s.getUserAgentString() + " RESCENEApp/1.2.3");
 
         // v1.0.2 performance: GPU hardware layer, keep the renderer at important priority so it is
         // not deprioritised/backgrounded, and pre-raster offscreen tiles so scrolling does not
@@ -1542,7 +1542,7 @@ public class MainActivity extends Activity {
                     conn.setInstanceFollowRedirects(true);
                     conn.setRequestMethod("GET");
                     conn.setRequestProperty("User-Agent", (userAgent != null && !userAgent.isEmpty())
-                            ? userAgent : "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.2");
+                            ? userAgent : "Mozilla/5.0 (Linux; Android) RESCENE-App/1.2.3");
                     conn.setRequestProperty("Accept", "image/*,*/*;q=0.8");
                     conn.setRequestProperty("Accept-Encoding", "gzip");
                     if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
@@ -1826,6 +1826,8 @@ public class MainActivity extends Activity {
             return;
         }
         applyCacheMode(true);
+        // v1.2.3: the phone is back online → clear any stale widget "오프라인" tag / refresh it.
+        try { WidgetUpdater.refreshIfStaleAsync(this); } catch (Exception ignored) {}
         boolean recovering = offlineFallbackVisible || snapshotPageVisible || offlineEvidence
                 || errorView.getVisibility() == View.VISIBLE;
         if (!recovering) {
@@ -2051,6 +2053,9 @@ public class MainActivity extends Activity {
             updateRefreshEnabled();
             updateOfflineBanner();
             saveOfflineSnapshotAsync(url);
+            // v1.2.3: a live page from the site proves the device is online → clear a stale
+            // widget offline flag at once and refresh the widget snapshot when it is old.
+            try { WidgetUpdater.onLivePageLoaded(this); } catch (Exception ignored) {}
             if (pendingCalendarTab) {
                 pendingCalendarTab = false;
                 showCalendarTab(view);

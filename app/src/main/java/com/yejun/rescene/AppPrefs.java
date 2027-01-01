@@ -36,6 +36,9 @@ public final class AppPrefs {
     public static final String KEY_WIDGET_UPDATED_AT = "widget_updated_at";
     public static final String KEY_WIDGET_LAST_ATTEMPT = "widget_last_attempt";
     public static final String KEY_WIDGET_OFFLINE = "widget_offline";
+    /** v1.2.3: last refresh outcome (WidgetLogic.RESULT_*) and last successful refresh time. */
+    public static final String KEY_WIDGET_LAST_RESULT = "widget_last_result";
+    public static final String KEY_WIDGET_LAST_OK = "widget_last_ok";
 
     /** v1.2.1: saved offline HTML snapshot — URL of the saved page and when it was fetched. */
     public static final String KEY_OFFLINE_PAGE_URL = "offline_page_url";
